@@ -8970,23 +8970,49 @@ async function recalculateInvoicePaymentTotals(
     return result;
 }
 
+function buildNextReceiptReferenceSql() {
+    return `
+        SELECT
+            ? || printf(
+                '%04d',
+                COALESCE(
+                    MAX(
+                        CAST(
+                            SUBSTR(
+                                receipt_reference,
+                                LENGTH(?) + 1
+                            ) AS INTEGER
+                        )
+                    ),
+                    0
+                ) + 1
+            )
+        FROM invoice_payments
+        WHERE receipt_reference LIKE ?
+    `;
+}
+
 async function generateReceiptReference(db) {
     const year = new Date().getUTCFullYear();
     const prefix = `RCT-${year}-`;
 
-    const last = await db.prepare(`
-        SELECT receipt_reference
-        FROM invoice_payments
-        WHERE receipt_reference LIKE ?
-        ORDER BY receipt_reference DESC
-        LIMIT 1
-    `).bind(`${prefix}%`).first();
+    const result = await db.prepare(`
+        SELECT (
+            ${buildNextReceiptReferenceSql()}
+        ) AS receipt_reference
+    `).bind(
+        prefix,
+        prefix,
+        `${prefix}%`
+    ).first();
 
-    const nextNumber = last
-        ? Number(last.receipt_reference.split("-").pop()) + 1
-        : 1;
+    if (!result?.receipt_reference) {
+        throw new Error(
+            "Unable to generate receipt reference."
+        );
+    }
 
-    return `${prefix}${String(nextNumber).padStart(4, "0")}`;
+    return result.receipt_reference;
 }
 
 function buildReceiptEmailHtml({
