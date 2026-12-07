@@ -9766,16 +9766,25 @@ async function flagPaystackTransactionForManualReview(
     };
 }
 
+
 async function finalizeSuccessfulPaystackPayment(
     env,
     reference,
     verifiedPayload
 ) {
-    const attempt = await env.DB.prepare(`
+    const db = env.DB;
+    const now = new Date().toISOString();
+    const data = verifiedPayload?.data || {};
+
+    /*
+     * 1. Retrieve the original checkout.
+     */
+    const attempt = await db.prepare(`
         SELECT
             gateway_transaction.*,
             invoice.invoice_reference
-        FROM payment_gateway_transactions AS gateway_transaction
+        FROM payment_gateway_transactions
+            AS gateway_transaction
         INNER JOIN invoices AS invoice
             ON invoice.id = gateway_transaction.invoice_id
         WHERE gateway_transaction.provider = 'paystack'
@@ -9789,258 +9798,378 @@ async function finalizeSuccessfulPaystackPayment(
         );
     }
 
-    if (attempt.invoice_payment_id) {
-        return {
-            alreadyProcessed: true,
-            success: true,
-            invoiceReference: attempt.invoice_reference,
-            paymentId: Number(attempt.invoice_payment_id)
-        };
-    }
-
-    const data = verifiedPayload?.data || {};
     const providerStatus = text(data.status);
     const providerReference = text(data.reference);
     const providerAmountSubunit = Number(data.amount || 0);
     const providerCurrency = text(data.currency).toUpperCase();
-    const expectedAmountSubunit = Number(attempt.amount_subunit || 0);
+
+    const expectedAmountSubunit = Number(attempt.amount_subunit);
     const expectedCurrency = text(attempt.currency).toUpperCase();
-    const now = new Date().toISOString();
 
-    if (providerStatus !== "success") {
-        await env.DB.prepare(`
-            UPDATE payment_gateway_transactions
-            SET status = ?,
-                gateway_response = ?,
-                provider_payload_json = ?,
-                verified_at = ?,
-                updated_at = ?
-            WHERE id = ?
-        `).bind(
-            providerStatus || "failed",
-            text(data.gateway_response || data.message) || null,
-            JSON.stringify(verifiedPayload || {}),
-            now,
-            now,
-            attempt.id
-        ).run();
+    const providerTransactionId = data.id
+        ? String(data.id)
+        : null;
 
-        return {
-            alreadyProcessed: false,
-            success: false,
-            status: providerStatus || "failed",
-            invoiceReference: attempt.invoice_reference
-        };
-    }
+    const channel = text(data.channel) || null;
+    const feesSubunit = Number(data.fees || 0);
+    const gatewayResponse =
+        text(data.gateway_response || data.message) || null;
 
+    const payloadJson = JSON.stringify(verifiedPayload || {});
+
+    /*
+     * 2. Validate the provider reference.
+     */
     if (providerReference !== attempt.provider_reference) {
         throw new Error(
             "Paystack returned a different transaction reference."
         );
     }
 
-    if (providerAmountSubunit !== expectedAmountSubunit) {
-        throw new Error(
-            "Paystack payment amount does not match the invoice checkout amount."
-        );
-    }
-
-    if (providerCurrency !== expectedCurrency) {
-        throw new Error(
-            "Paystack payment currency does not match the invoice currency."
-        );
-    }
-
     /*
-     * Paystack may deliver the webhook before the customer's browser
-     * reaches our callback URL. In that case the webhook can already
-     * have inserted the invoice payment and reduced balance_due to zero
-     * while this callback is still being verified.
+     * 3. Handle non-successful verification responses.
      *
-     * Always check for the same provider reference BEFORE rejecting a
-     * zero/currently-smaller balance. This makes webhook + callback
-     * processing safely idempotent.
+     * A stale callback must not overwrite a successful
+     * or manually reviewed payment.
      */
-    const existingPayment = await env.DB.prepare(`
-        SELECT id
-        FROM invoice_payments
-        WHERE provider = 'paystack'
-          AND provider_reference = ?
-        LIMIT 1
-    `).bind(reference).first();
+    if (providerStatus !== "success") {
+        const allowedStatuses = [
+            "initialized",
+            "pending",
+            "failed",
+            "abandoned",
+            "ongoing",
+            "processing",
+            "queued",
+            "reversed"
+        ];
 
-    if (existingPayment) {
-        await env.DB.prepare(`
+        const status = allowedStatuses.includes(providerStatus)
+            ? providerStatus
+            : "pending";
+
+        await db.prepare(`
             UPDATE payment_gateway_transactions
-            SET status = 'success',
-                invoice_payment_id = ?,
-                provider_transaction_id = ?,
-                channel = ?,
-                fees_subunit = ?,
+            SET
+                status = ?,
                 gateway_response = ?,
-                paid_at = ?,
-                verified_at = ?,
                 provider_payload_json = ?,
+                verified_at = ?,
                 updated_at = ?
             WHERE id = ?
+              AND invoice_payment_id IS NULL
+              AND status NOT IN (
+                  'success',
+                  'manual_review',
+                  'superseded',
+                  'reversed'
+              )
         `).bind(
-            existingPayment.id,
-            data.id ? String(data.id) : null,
-            text(data.channel) || null,
-            Number(data.fees || 0),
-            text(data.gateway_response) || null,
-            text(data.paid_at || data.paidAt) || null,
+            status,
+            gatewayResponse,
+            payloadJson,
             now,
-            JSON.stringify(verifiedPayload || {}),
             now,
             attempt.id
         ).run();
 
-        try {
-            await sendAutomaticPaymentReceipt(
-                env,
-                Number(existingPayment.id)
-            );
-        } catch (receiptError) {
-            console.error(
-                "Automatic Paystack receipt retry failed",
-                receiptError
-            );
+        const current = await db.prepare(`
+            SELECT status, invoice_payment_id
+            FROM payment_gateway_transactions
+            WHERE id = ?
+        `).bind(attempt.id).first();
+
+        if (current?.invoice_payment_id) {
+            return {
+                alreadyProcessed: true,
+                success: true,
+                invoiceReference: attempt.invoice_reference,
+                paymentId: Number(current.invoice_payment_id)
+            };
         }
 
         return {
-            alreadyProcessed: true,
-            success: true,
-            invoiceReference: attempt.invoice_reference,
-            paymentId: Number(existingPayment.id)
+            alreadyProcessed: false,
+            success: false,
+            status: current?.status || status,
+            requiresReview: current?.status === "manual_review",
+            invoiceReference: attempt.invoice_reference
         };
     }
 
-    const invoice = await getInvoiceByReference(
-        env.DB,
-        attempt.invoice_reference
-    );
+    /*
+     * 4. Validate successful payments.
+     */
+    let validationError = null;
 
-    if (!invoice) {
-        throw new Error("Invoice not found during payment finalization.");
+    if (
+        !Number.isSafeInteger(providerAmountSubunit) ||
+        providerAmountSubunit <= 0 ||
+        providerAmountSubunit !== expectedAmountSubunit
+    ) {
+        validationError =
+            "Verified Paystack amount does not match the checkout amount.";
+    } else if (providerCurrency !== expectedCurrency) {
+        validationError =
+            "Verified Paystack currency does not match the checkout currency.";
     }
 
-    const amount = paystackAmountFromSubunit(providerAmountSubunit);
-    const currentBalance = Number(invoice.balance_due || 0);
-
-    if (text(attempt.status) === "superseded") {
-        return await flagPaystackTransactionForManualReview(
-            env,
-            attempt,
-            verifiedPayload,
-            "A superseded Paystack checkout was paid after a newer checkout had been created. The payment was not applied to the invoice automatically."
-        );
-    }
-
-    if (currentBalance <= 0) {
-        return await flagPaystackTransactionForManualReview(
-            env,
-            attempt,
-            verifiedPayload,
-            "The invoice no longer has an outstanding balance. This payment was not applied automatically to prevent an overpayment."
-        );
-    }
-
-    if (amount > currentBalance) {
-        return await flagPaystackTransactionForManualReview(
-            env,
-            attempt,
-            verifiedPayload,
-            `The verified Paystack amount (${formatInvoiceMoney(amount, invoice.currency)}) exceeds the current invoice balance (${formatInvoiceMoney(currentBalance, invoice.currency)}). The payment was not applied automatically.`
-        );
-    }
-
-    const receiptReference = await generateReceiptReference(env.DB);
-    const receiptToken = generatePublicToken();
-    const paymentDate = (
-        text(data.paid_at || data.paidAt) || now
-    ).slice(0, 10);
-
-    let paymentId = 0;
-
-    try {
-        const paymentResult = await env.DB.prepare(`
-            INSERT INTO invoice_payments (
-                invoice_id,
-                receipt_reference,
-                receipt_token,
-                amount,
-                payment_date,
-                payment_method,
-                payment_reference,
-                notes,
-                recorded_by,
-                provider,
-                provider_reference,
-                provider_transaction_id,
-                provider_channel,
-                provider_fees_subunit,
-                created_at,
-                updated_at
-            )
-            VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?,
-                'paystack',
-                'paystack', ?, ?, ?, ?,
-                ?, ?
-            )
+    if (validationError) {
+        await db.prepare(`
+            UPDATE payment_gateway_transactions
+            SET
+                status = 'manual_review',
+                review_reason = ?,
+                provider_transaction_id = ?,
+                provider_payload_json = ?,
+                gateway_response = ?,
+                paid_at = ?,
+                verified_at = ?,
+                updated_at = ?
+            WHERE id = ?
+              AND invoice_payment_id IS NULL
+              AND status <> 'success'
         `).bind(
-            invoice.id,
-            receiptReference,
-            receiptToken,
-            amount,
-            paymentDate,
-            text(data.channel)
-                ? `Paystack ${text(data.channel)}`
-                : "Paystack",
-            reference,
-            "Verified automatically through Paystack.",
-            reference,
-            data.id ? String(data.id) : null,
-            text(data.channel) || null,
-            Number(data.fees || 0),
+            validationError,
+            providerTransactionId,
+            payloadJson,
+            gatewayResponse,
+            text(data.paid_at || data.paidAt) || now,
             now,
-            now
+            now,
+            attempt.id
         ).run();
 
-        paymentId = Number(paymentResult.meta?.last_row_id || 0);
-    } catch (error) {
-        const duplicate = await env.DB.prepare(`
-            SELECT id
-            FROM invoice_payments
-            WHERE provider = 'paystack'
-              AND provider_reference = ?
-            LIMIT 1
-        `).bind(reference).first();
+        const current = await db.prepare(`
+            SELECT status, invoice_payment_id
+            FROM payment_gateway_transactions
+            WHERE id = ?
+        `).bind(attempt.id).first();
 
-        if (!duplicate) {
-            throw error;
+        if (current?.invoice_payment_id) {
+            return {
+                alreadyProcessed: true,
+                success: true,
+                invoiceReference: attempt.invoice_reference,
+                paymentId: Number(current.invoice_payment_id)
+            };
         }
 
-        paymentId = Number(duplicate.id);
+        return {
+            alreadyProcessed: false,
+            success: false,
+            status: "manual_review",
+            requiresReview: true,
+            invoiceReference: attempt.invoice_reference,
+            reason: validationError
+        };
     }
 
-    if (!paymentId) {
-        throw new Error(
-            "The verified Paystack payment could not be recorded."
-        );
-    }
+    /*
+     * 5. Prepare payment and receipt information.
+     */
+    const amount = providerAmountSubunit / 100;
 
-    await recalculateInvoicePaymentTotals(
-        env.DB,
-        invoice.id,
-        now
+    const paidAt =
+        text(data.paid_at || data.paidAt) || now;
+
+    const paymentDate = paidAt.slice(0, 10);
+
+    const receiptToken = generatePublicToken();
+
+    const receiptPrefix =
+        `RCT-${new Date(now).getUTCFullYear()}-`;
+
+    const paymentMethod = channel
+        ? `Paystack ${channel}`
+        : "Paystack";
+
+    /*
+     * 6. Insert the payment only if it is eligible.
+     *
+     * The balance check happens inside the INSERT.
+     * It uses actual recorded payments rather than
+     * relying on a previously retrieved balance_due.
+     *
+     * The receipt number is allocated inside the same
+     * database write.
+     */
+    const insertPayment = db.prepare(`
+        INSERT INTO invoice_payments (
+            invoice_id,
+            receipt_reference,
+            receipt_token,
+            amount,
+            payment_date,
+            payment_method,
+            payment_reference,
+            notes,
+            recorded_by,
+            provider,
+            provider_reference,
+            provider_transaction_id,
+            provider_channel,
+            provider_fees_subunit,
+            created_at,
+            updated_at
+        )
+        SELECT
+            invoice.id,
+            (${buildNextReceiptReferenceSql()}),
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            'Verified automatically through Paystack.',
+            'paystack',
+            'paystack',
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?
+        FROM invoices AS invoice
+        INNER JOIN payment_gateway_transactions AS gateway
+            ON gateway.invoice_id = invoice.id
+        WHERE invoice.id = ?
+          AND gateway.id = ?
+          AND gateway.provider = 'paystack'
+          AND gateway.provider_reference = ?
+          AND gateway.invoice_payment_id IS NULL
+          AND gateway.status NOT IN (
+              'superseded',
+              'manual_review',
+              'success',
+              'reversed'
+          )
+          AND invoice.status NOT IN (
+              'cancelled',
+              'void',
+              'draft'
+          )
+          AND UPPER(invoice.currency) = ?
+          AND NOT EXISTS (
+              SELECT 1
+              FROM invoice_payments
+              WHERE provider = 'paystack'
+                AND provider_reference = ?
+          )
+          AND (
+              CAST(
+                  ROUND(invoice.grand_total * 100)
+                  AS INTEGER
+              ) -
+              COALESCE(
+                  (
+                      SELECT SUM(
+                          CAST(ROUND(amount * 100) AS INTEGER)
+                      )
+                      FROM invoice_payments
+                      WHERE invoice_id = invoice.id
+                  ),
+                  0
+              )
+          ) >= ?
+    `).bind(
+        receiptPrefix,
+        receiptPrefix,
+        `${receiptPrefix}%`,
+        receiptToken,
+        amount,
+        paymentDate,
+        paymentMethod,
+        reference,
+        reference,
+        providerTransactionId,
+        channel,
+        feesSubunit,
+        now,
+        now,
+        attempt.invoice_id,
+        attempt.id,
+        reference,
+        providerCurrency,
+        reference,
+        providerAmountSubunit
     );
 
-    await env.DB.prepare(`
+    /*
+     * 7. Recalculate the invoice only when a matching
+     * payment exists.
+     *
+     * This also repairs legacy interrupted operations.
+     */
+    const recalculateInvoice = db.prepare(`
+        WITH totals AS (
+            SELECT COALESCE(
+                SUM(CAST(ROUND(amount * 100) AS INTEGER)),
+                0
+            ) AS paid_subunit
+            FROM invoice_payments
+            WHERE invoice_id = ?
+        )
+        UPDATE invoices
+        SET
+            amount_paid = (
+                SELECT paid_subunit / 100.0
+                FROM totals
+            ),
+            balance_due = MAX(
+                0,
+                CAST(ROUND(grand_total * 100) AS INTEGER)
+                    - (SELECT paid_subunit FROM totals)
+            ) / 100.0,
+            status = CASE
+                WHEN status IN ('cancelled', 'void')
+                    THEN status
+                WHEN grand_total > 0
+                    AND (SELECT paid_subunit FROM totals)
+                        >= CAST(
+                            ROUND(grand_total * 100)
+                            AS INTEGER
+                        )
+                    THEN 'paid'
+                WHEN (SELECT paid_subunit FROM totals) > 0
+                    THEN 'partially_paid'
+                ELSE status
+            END,
+            payment_confirmation_status = NULL,
+            updated_at = ?
+        WHERE id = ?
+          AND EXISTS (
+              SELECT 1
+              FROM invoice_payments
+              WHERE provider = 'paystack'
+                AND provider_reference = ?
+                AND invoice_id = ?
+                AND CAST(ROUND(amount * 100) AS INTEGER) = ?
+          )
+    `).bind(
+        attempt.invoice_id,
+        now,
+        attempt.invoice_id,
+        reference,
+        attempt.invoice_id,
+        providerAmountSubunit
+    );
+
+    /*
+     * 8. Link the gateway transaction to its payment.
+     */
+    const updateGateway = db.prepare(`
         UPDATE payment_gateway_transactions
-        SET status = 'success',
-            invoice_payment_id = ?,
+        SET
+            status = 'success',
+            invoice_payment_id = (
+                SELECT id
+                FROM invoice_payments
+                WHERE provider = 'paystack'
+                  AND provider_reference = ?
+                  AND invoice_id = ?
+                  AND CAST(ROUND(amount * 100) AS INTEGER) = ?
+            ),
             provider_transaction_id = ?,
             channel = ?,
             fees_subunit = ?,
@@ -10048,77 +10177,222 @@ async function finalizeSuccessfulPaystackPayment(
             paid_at = ?,
             verified_at = ?,
             provider_payload_json = ?,
+            review_reason = NULL,
+            reconciled_at = ?,
             updated_at = ?
         WHERE id = ?
+          AND EXISTS (
+              SELECT 1
+              FROM invoice_payments
+              WHERE provider = 'paystack'
+                AND provider_reference = ?
+                AND invoice_id = ?
+                AND CAST(ROUND(amount * 100) AS INTEGER) = ?
+          )
     `).bind(
-        paymentId,
-        data.id ? String(data.id) : null,
-        text(data.channel) || null,
-        Number(data.fees || 0),
-        text(data.gateway_response) || null,
-        text(data.paid_at || data.paidAt) || now,
+        reference,
+        attempt.invoice_id,
+        providerAmountSubunit,
+        providerTransactionId,
+        channel,
+        feesSubunit,
+        gatewayResponse,
+        paidAt,
         now,
-        JSON.stringify(verifiedPayload || {}),
+        payloadJson,
         now,
-        attempt.id
-    ).run();
+        now,
+        attempt.id,
+        reference,
+        attempt.invoice_id,
+        providerAmountSubunit
+    );
 
-    await recordInvoiceActivity(env.DB, {
-        invoiceId: invoice.id,
-        activityType: "payment_recorded",
-        title: "Paystack payment received",
-        details:
-            `${formatInvoiceMoney(amount, invoice.currency)} received via Paystack` +
-            `${text(data.channel) ? ` (${text(data.channel)})` : ""}. ` +
-            `Reference: ${reference}.`,
-        actor: "system",
-        createdAt: now
-    });
-
-    await env.DB.prepare(`
+    /*
+     * 9. Preserve successful provider payments that
+     * cannot safely be applied to the invoice.
+     */
+    const markManualReview = db.prepare(`
         UPDATE payment_gateway_transactions
-        SET status = 'superseded',
+        SET
+            status = 'manual_review',
+            review_reason = COALESCE(
+                review_reason,
+                CASE
+                    WHEN status = 'superseded'
+                        THEN 'A superseded checkout was paid.'
+                    WHEN status = 'reversed'
+                        THEN 'Conflicting provider payment statuses.'
+                    ELSE
+                        'Verified payment could not safely be applied to the invoice.'
+                END
+            ),
+            provider_transaction_id = ?,
+            channel = ?,
+            fees_subunit = ?,
+            gateway_response = ?,
+            provider_payload_json = ?,
+            paid_at = ?,
+            verified_at = ?,
             updated_at = ?
-        WHERE invoice_id = ?
-          AND provider = 'paystack'
-          AND id <> ?
-          AND status IN ('initialized', 'pending')
+        WHERE id = ?
           AND invoice_payment_id IS NULL
     `).bind(
+        providerTransactionId,
+        channel,
+        feesSubunit,
+        gatewayResponse,
+        payloadJson,
+        paidAt,
         now,
-        invoice.id,
+        now,
         attempt.id
-    ).run();
+    );
 
-    let receiptEmail = null;
+    /*
+     * 10. Queue the receipt without sending it.
+     *
+     * The primary key prevents duplicate outbox records.
+     * Previously delivered receipts are not queued again.
+     */
+    const queueReceipt = db.prepare(`
+        INSERT INTO payment_gateway_receipt_outbox (
+            invoice_payment_id,
+            status,
+            attempts,
+            next_attempt_at,
+            created_at,
+            updated_at
+        )
+        SELECT
+            payment.id,
+            'pending',
+            0,
+            ?,
+            ?,
+            ?
+        FROM invoice_payments AS payment
+        INNER JOIN payment_gateway_transactions AS gateway
+            ON gateway.invoice_payment_id = payment.id
+        WHERE gateway.id = ?
+          AND gateway.status = 'success'
+          AND payment.receipt_sent_at IS NULL
+        ON CONFLICT(invoice_payment_id) DO NOTHING
+    `).bind(
+        now,
+        now,
+        now,
+        attempt.id
+    );
 
-    try {
-        receiptEmail = await sendAutomaticPaymentReceipt(
-            env,
-            paymentId
-        );
-    } catch (receiptError) {
-        /*
-         * A receipt delivery problem must never turn a verified payment
-         * into a failed payment. The CRM can still resend the receipt
-         * manually using the existing receipt action.
-         */
-        console.error(
-            "Automatic Paystack receipt delivery failed",
-            receiptError
+    /*
+     * 11. Execute the financial operations atomically.
+     *
+     * If any statement fails, D1 rolls back the batch.
+     */
+    const results = await db.batch([
+        insertPayment,
+        recalculateInvoice,
+        updateGateway,
+        markManualReview,
+        queueReceipt
+    ]);
+
+    const paymentInserted =
+        Number(results[0]?.meta?.changes || 0) > 0;
+
+    /*
+     * 12. Retrieve the committed payment result.
+     */
+    const result = await db.prepare(`
+        SELECT
+            gateway.status,
+            gateway.review_reason,
+            gateway.invoice_payment_id,
+            payment.receipt_reference,
+            payment.receipt_token,
+            payment.amount
+        FROM payment_gateway_transactions AS gateway
+        LEFT JOIN invoice_payments AS payment
+            ON payment.id = gateway.invoice_payment_id
+        WHERE gateway.id = ?
+        LIMIT 1
+    `).bind(attempt.id).first();
+
+    if (!result) {
+        throw new Error(
+            "Unable to retrieve the finalized payment."
         );
     }
 
+    /*
+     * 13. Return manual review result.
+     */
+    if (result.status === "manual_review") {
+        return {
+            alreadyProcessed: false,
+            success: false,
+            status: "manual_review",
+            requiresReview: true,
+            invoiceReference: attempt.invoice_reference,
+            reason: result.review_reason
+        };
+    }
+
+    if (
+        result.status !== "success" ||
+        !result.invoice_payment_id
+    ) {
+        throw new Error(
+            "The verified Paystack payment could not be finalized."
+        );
+    }
+
+    /*
+     * 14. Record activity for newly inserted payments.
+     *
+     * Activity logging is deliberately outside the
+     * financial transaction.
+     */
+    if (paymentInserted) {
+        try {
+            await recordInvoiceActivity(db, {
+                invoiceId: attempt.invoice_id,
+                activityType: "payment_recorded",
+                title: "Paystack payment received",
+                details:
+                    `${formatInvoiceMoney(
+                        amount,
+                        expectedCurrency
+                    )} received via Paystack. ` +
+                    `Reference: ${reference}.`,
+                actor: "system",
+                createdAt: now
+            });
+        } catch (activityError) {
+            console.error(
+                "Paystack payment activity logging failed",
+                activityError
+            );
+        }
+    }
+
+    /*
+     * 15. Return the committed payment.
+     *
+     * Receipt delivery is handled by the outbox processor.
+     */
     return {
-        alreadyProcessed: false,
+        alreadyProcessed: !paymentInserted,
         success: true,
-        invoiceReference: invoice.invoice_reference,
-        paymentId,
-        receiptReference,
-        receiptToken,
-        receiptEmail,
-        amount,
-        channel: text(data.channel)
+        status: "success",
+        invoiceReference: attempt.invoice_reference,
+        paymentId: Number(result.invoice_payment_id),
+        receiptReference: result.receipt_reference,
+        receiptToken: result.receipt_token,
+        receiptEmail: null,
+        amount: Number(result.amount),
+        channel
     };
 }
 
