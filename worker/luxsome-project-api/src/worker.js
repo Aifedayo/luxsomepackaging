@@ -8866,70 +8866,108 @@ async function getInvoiceByReference(
     `).bind(invoiceReference).first();
 }
 
+
+function prepareInvoicePaymentTotalsUpdate(
+    db,
+    invoiceId,
+    now
+) {
+    return db.prepare(`
+        WITH payment_totals AS (
+            SELECT
+                COALESCE(
+                    SUM(CAST(ROUND(amount * 100) AS INTEGER)),
+                    0
+                ) AS paid_subunit
+            FROM invoice_payments
+            WHERE invoice_id = ?
+        ),
+        invoice_totals AS (
+            SELECT
+                id,
+                CAST(
+                    ROUND(grand_total * 100) AS INTEGER
+                ) AS total_subunit,
+                (SELECT paid_subunit FROM payment_totals)
+                    AS paid_subunit
+            FROM invoices
+            WHERE id = ?
+        )
+        UPDATE invoices
+        SET
+            amount_paid = (
+                SELECT paid_subunit / 100.0
+                FROM invoice_totals
+            ),
+
+            balance_due = (
+                SELECT MAX(
+                    0,
+                    total_subunit - paid_subunit
+                ) / 100.0
+                FROM invoice_totals
+            ),
+
+            status = CASE
+                WHEN status IN ('cancelled', 'void')
+                    THEN status
+
+                WHEN (
+                    SELECT total_subunit > 0
+                        AND paid_subunit >= total_subunit
+                    FROM invoice_totals
+                )
+                    THEN 'paid'
+
+                WHEN (
+                    SELECT paid_subunit > 0
+                    FROM invoice_totals
+                )
+                    THEN 'partially_paid'
+
+                WHEN status = 'draft'
+                    THEN 'draft'
+
+                WHEN due_date IS NOT NULL
+                    AND datetime(
+                        due_date || 'T23:59:59Z'
+                    ) < datetime(?)
+                    THEN 'overdue'
+
+                ELSE 'sent'
+            END,
+
+            payment_confirmation_status = NULL,
+            updated_at = ?
+
+        WHERE id = ?
+    `).bind(
+        invoiceId,
+        invoiceId,
+        now,
+        now,
+        invoiceId
+    );
+}
+
 async function recalculateInvoicePaymentTotals(
     db,
     invoiceId,
     now
 ) {
-    const invoice = await db.prepare(`
-        SELECT
-            id,
-            grand_total,
-            due_date,
-            status
-        FROM invoices
-        WHERE id = ?
-        LIMIT 1
-    `).bind(invoiceId).first();
-
-    if (!invoice) {
-        throw new Error("Invoice not found during payment recalculation.");
-    }
-
-    const total = await db.prepare(`
-        SELECT COALESCE(SUM(amount), 0) AS amount_paid
-        FROM invoice_payments
-        WHERE invoice_id = ?
-    `).bind(invoiceId).first();
-
-    const amountPaid = Number(total?.amount_paid || 0);
-    const grandTotal = Number(invoice.grand_total || 0);
-    const balanceDue = Math.max(0, grandTotal - amountPaid);
-
-    let status = invoice.status;
-
-    if (!["cancelled", "void"].includes(status)) {
-        if (grandTotal > 0 && balanceDue <= 0) {
-            status = "paid";
-        } else if (amountPaid > 0) {
-            status = "partially_paid";
-        } else if (
-            invoice.due_date &&
-            new Date(`${invoice.due_date}T23:59:59Z`) < new Date() &&
-            status !== "draft"
-        ) {
-            status = "overdue";
-        } else if (status !== "draft") {
-            status = "sent";
-        }
-    }
-
-    await db.prepare(`
-        UPDATE invoices
-        SET
-            amount_paid = ?,
-            balance_due = ?,
-            status = ?,
-            payment_confirmation_status = NULL,
-            updated_at = ?
-        WHERE id = ?
-    `).bind(
-        amountPaid,
-        balanceDue,
-        status,
-        now,
-        invoiceId
+    const result = await prepareInvoicePaymentTotalsUpdate(
+        db,
+        invoiceId,
+        now
     ).run();
+
+    if (!result.meta?.changes) {
+        throw new Error(
+            "Invoice not found during payment recalculation."
+        );
+    }
+
+    return result;
 }
 
 async function generateReceiptReference(db) {
