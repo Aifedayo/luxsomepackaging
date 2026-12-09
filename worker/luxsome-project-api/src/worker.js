@@ -217,45 +217,51 @@ export default {
     },
 
     
+
 async scheduled(controller, env, ctx) {
-    ctx.waitUntil(
-        expireCompletedClientPortals(env.DB)
-    );
-
-    ctx.waitUntil(
-        runInventoryLowStockAlertScan(env)
-    );
-
-    if (
-        text(env.PAYSTACK_RECEIPT_OUTBOX_ENABLED)
-            .toLowerCase() === "true"
-    ) {
+    if (controller.cron === "0 2 * * *") {
         ctx.waitUntil(
-            processPaystackReceiptOutbox(env)
-                .catch(error => {
-                    console.error(
-                        "Scheduled Paystack receipt processing failed",
-                        error
-                    );
-                })
+            expireCompletedClientPortals(env.DB)
+        );
+
+        ctx.waitUntil(
+            runInventoryLowStockAlertScan(env)
         );
     }
 
-    if (
-        text(env.PAYSTACK_RECONCILIATION_ENABLED)
-            .toLowerCase() === "true"
-    ) {
-        ctx.waitUntil(
-            processPaystackReconciliation(env)
-                .catch(error => {
-                    console.error(
-                        "Scheduled Paystack reconciliation failed",
-                        error
-                    );
-                })
-        );
+    if (controller.cron === "*/5 * * * *") {
+        if (
+            text(env.PAYSTACK_RECEIPT_OUTBOX_ENABLED)
+                .toLowerCase() === "true"
+        ) {
+            ctx.waitUntil(
+                processPaystackReceiptOutbox(env)
+                    .catch(error => {
+                        console.error(
+                            "Paystack receipt processing failed",
+                            error
+                        );
+                    })
+            );
+        }
+
+        if (
+            text(env.PAYSTACK_RECONCILIATION_ENABLED)
+                .toLowerCase() === "true"
+        ) {
+            ctx.waitUntil(
+                processPaystackReconciliation(env)
+                    .catch(error => {
+                        console.error(
+                            "Paystack reconciliation failed",
+                            error
+                        );
+                    })
+            );
+        }
     }
 }
+
 
 };
 
@@ -10298,10 +10304,39 @@ function generatePaystackInvoiceReference(invoiceReference) {
     return `LUX-${clean}-${Date.now()}-${random}`;
 }
 
-async function paystackRequest(env, path, options = {}) {
-    if (!env.PAYSTACK_SECRET_KEY) {
-        throw new Error("Paystack is not configured for this environment.");
+
+function assertPaystackEnvironment(env) {
+    const environment = text(env.ENVIRONMENT);
+    const mode = text(env.PAYSTACK_MODE);
+    const secretKey = text(env.PAYSTACK_SECRET_KEY);
+
+    const expectedModes = {
+        develop: "test",
+        staging: "test",
+        production: "live"
+    };
+
+    if (
+        !Object.hasOwn(expectedModes, environment) ||
+        mode !== expectedModes[environment]
+    ) {
+        throw new Error(
+            "Invalid Paystack environment configuration."
+        );
     }
+
+    const expectedPrefix =
+        mode === "live" ? "sk_live_" : "sk_test_";
+
+    if (!secretKey.startsWith(expectedPrefix)) {
+        throw new Error(
+            "Invalid Paystack key for this environment."
+        );
+    }
+}
+
+async function paystackRequest(env, path, options = {}) {
+    assertPaystackEnvironment(env);
 
     const response = await fetch(`${PAYSTACK_API_BASE}${path}`, {
         method: options.method || "GET",
@@ -10571,6 +10606,7 @@ async function initializePaystackInvoicePayment(
     publicToken,
     paymentOption = "full"
 ) {
+    assertPaystackEnvironment(env);
     const db = env.DB;
     const option = text(paymentOption).toLowerCase();
 
