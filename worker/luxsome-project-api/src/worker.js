@@ -10139,30 +10139,66 @@ async function releasePaystackCheckoutReservation(
 }
 
 
+
 async function initializePaystackInvoicePayment(
     env,
     invoice,
     publicToken,
     paymentOption = "full"
 ) {
-    const balanceDue = Number(invoice.balance_due || 0);
-    const grandTotal = Number(invoice.grand_total || 0);
-    const amountPaid = Number(invoice.amount_paid || 0);
-    const currency = text(invoice.currency || "NGN").toUpperCase();
-    const customerEmail = text(invoice.customer_email).toLowerCase();
+    const db = env.DB;
     const option = text(paymentOption).toLowerCase();
 
-    if (!(balanceDue > 0)) {
-        throw new Error("This invoice does not have an outstanding balance.");
+    /*
+     * 1. Retrieve the latest invoice and actual
+     * recorded payment totals.
+     */
+    const currentInvoice = await db.prepare(`
+        SELECT
+            invoice.*,
+            COALESCE(
+                (
+                    SELECT SUM(
+                        CAST(ROUND(amount * 100) AS INTEGER)
+                    )
+                    FROM invoice_payments
+                    WHERE invoice_id = invoice.id
+                ),
+                0
+            ) AS paid_subunit
+        FROM invoices AS invoice
+        WHERE invoice.id = ?
+        LIMIT 1
+    `).bind(invoice.id).first();
+
+    if (!currentInvoice) {
+        throw new Error("Invoice not found.");
+    }
+
+    invoice = currentInvoice;
+
+    /*
+     * 2. Validate invoice eligibility.
+     */
+    if (
+        ["draft", "paid", "cancelled", "void"].includes(
+            text(invoice.status)
+        )
+    ) {
+        throw new Error(
+            "This invoice is not available for online payment."
+        );
     }
 
     if (!["deposit", "full"].includes(option)) {
         throw new Error("Invalid invoice payment option.");
     }
 
-    if (["paid", "cancelled", "void"].includes(text(invoice.status))) {
-        throw new Error("This invoice is not available for online payment.");
-    }
+    const currency =
+        text(invoice.currency || "NGN").toUpperCase();
+
+    const customerEmail =
+        text(invoice.customer_email).toLowerCase();
 
     if (currency !== "NGN") {
         throw new Error(
@@ -10177,74 +10213,198 @@ async function initializePaystackInvoicePayment(
     }
 
     /*
-     * Luxsome's standard staged payment is 70% upfront.
-     *
-     * The customer never supplies the monetary amount. They only choose
-     * "deposit" or "full", and the Worker calculates the trusted amount
-     * from the invoice stored in D1.
-     *
-     * If any earlier payment exists, the deposit option means "pay enough
-     * to reach 70% of the invoice total". Once 70% has already been reached,
-     * only the remaining balance is payable.
+     * 3. Calculate the payment amount in kobo.
      */
-    const depositTarget = Math.round(grandTotal * 0.70 * 100) / 100;
-    const depositRemaining = Math.max(
-        0,
-        Math.round((depositTarget - amountPaid) * 100) / 100
+    const grandTotalSubunit = Math.round(
+        Number(invoice.grand_total || 0) * 100
     );
 
-    let checkoutAmount = balanceDue;
+    const amountPaidSubunit =
+        Number(invoice.paid_subunit || 0);
+
+    if (
+        !Number.isSafeInteger(grandTotalSubunit) ||
+        !Number.isSafeInteger(amountPaidSubunit) ||
+        grandTotalSubunit <= 0 ||
+        amountPaidSubunit < 0
+    ) {
+        throw new Error("Invalid invoice payment totals.");
+    }
+
+    const balanceSubunit = Math.max(
+        0,
+        grandTotalSubunit - amountPaidSubunit
+    );
+
+    if (balanceSubunit <= 0) {
+        throw new Error(
+            "This invoice does not have an outstanding balance."
+        );
+    }
+
+    const depositPercentage = 70;
+
+    const depositTargetSubunit = Math.round(
+        grandTotalSubunit * depositPercentage / 100
+    );
+
+    const depositRemainingSubunit = Math.max(
+        0,
+        depositTargetSubunit - amountPaidSubunit
+    );
+
+    let amountSubunit = balanceSubunit;
 
     if (option === "deposit") {
-        if (!(depositRemaining > 0)) {
+        if (depositRemainingSubunit <= 0) {
             throw new Error(
                 "The 70% deposit requirement has already been met. Please pay the remaining balance instead."
             );
         }
 
-        checkoutAmount = Math.min(balanceDue, depositRemaining);
+        amountSubunit = Math.min(
+            balanceSubunit,
+            depositRemainingSubunit
+        );
     }
 
-    if (!(checkoutAmount > 0)) {
-        throw new Error("There is no amount available for this payment option.");
-    }
+    const checkoutAmount = amountSubunit / 100;
 
-    const amountSubunit = paystackAmountToSubunit(checkoutAmount);
-
-    const reusable = await env.DB.prepare(`
-        SELECT *
+    /*
+     * 4. Block checkout when an unresolved payment
+     * requires administrative review.
+     */
+    const reviewTransaction = await db.prepare(`
+        SELECT id
         FROM payment_gateway_transactions
         WHERE invoice_id = ?
           AND provider = 'paystack'
-          AND amount_subunit = ?
-          AND currency = ?
-          AND status IN ('initialized', 'pending')
-          AND invoice_payment_id IS NULL
-          AND authorization_url IS NOT NULL
-          AND datetime(created_at) >= datetime('now', '-30 minutes')
-        ORDER BY id DESC
+          AND status = 'manual_review'
         LIMIT 1
-    `).bind(
-        invoice.id,
-        amountSubunit,
-        currency
-    ).first();
+    `).bind(invoice.id).first();
 
-    if (reusable) {
-        return {
-            id: Number(reusable.id),
-            reference: reusable.provider_reference,
-            authorizationUrl: reusable.authorization_url,
-            accessCode: reusable.access_code,
-            amount: Number(reusable.amount || checkoutAmount),
-            paymentOption: option,
-            reused: true
-        };
+    if (reviewTransaction) {
+        throw new Error(
+            "A previous payment requires review. Please do not make another payment until it has been resolved."
+        );
     }
 
+    /*
+     * 5. Define the existing checkout handler.
+     */
+    function reuseExistingCheckout(existing) {
+        if (!existing) {
+            throw new Error(
+                "The invoice or checkout state has changed. Refresh the invoice and try again."
+            );
+        }
+
+        const status = text(existing.status);
+
+        if (status === "manual_review") {
+            throw new Error(
+                "A previous payment requires administrative review."
+            );
+        }
+
+        if (status === "initializing") {
+            throw new Error(
+                "A checkout is already being initialized. Please wait and try again."
+            );
+        }
+
+        const expiresAt = existing.expires_at
+            ? Date.parse(existing.expires_at)
+            : NaN;
+
+        const isExpired =
+            !Number.isFinite(expiresAt) ||
+            expiresAt <= Date.now();
+
+        const matchesAmount =
+            Number(existing.amount_subunit) === amountSubunit;
+
+        const matchesCurrency =
+            text(existing.currency).toUpperCase() === currency;
+
+        const matchesOption =
+            text(existing.payment_option) === option;
+
+        if (
+            status === "initialized" &&
+            !existing.invoice_payment_id &&
+            !isExpired &&
+            matchesAmount &&
+            matchesCurrency &&
+            matchesOption &&
+            existing.authorization_url
+        ) {
+            return {
+                id: Number(existing.id),
+                reference: existing.provider_reference,
+                authorizationUrl: existing.authorization_url,
+                accessCode: existing.access_code,
+                amount: Number(existing.amount),
+                paymentOption: option,
+                reused: true
+            };
+        }
+
+        throw new Error(
+            "An existing payment checkout must be resolved before another checkout can be created."
+        );
+    }
+
+    /*
+     * 6. Check for an existing reservation.
+     */
+    let existing = await getPaystackCheckoutReservation(
+        db,
+        invoice.id
+    );
+
+    /*
+     * Release a reservation only when the associated
+     * payment has already been successfully recorded.
+     */
+    if (
+        existing?.status === "success" &&
+        existing.invoice_payment_id
+    ) {
+        await releasePaystackCheckoutReservation(
+            db,
+            invoice.id,
+            existing.provider_reference
+        );
+
+        /*
+         * The invoice totals may have changed.
+         * Require a fresh request rather than reuse
+         * the amount calculated earlier.
+         */
+        throw new Error(
+            "A previous payment has been completed. Refresh the invoice to see the updated balance."
+        );
+    }
+
+    if (existing) {
+        return reuseExistingCheckout(existing);
+    }
+
+    /*
+     * 7. Generate checkout information.
+     */
     const reference = generatePaystackInvoiceReference(
         invoice.invoice_reference
     );
+
+    const now = new Date().toISOString();
+
+    const checkoutTtlMinutes = 30;
+
+    const expiresAt = new Date(
+        Date.now() + checkoutTtlMinutes * 60 * 1000
+    ).toISOString();
 
     const publicSiteUrl = (
         text(env.PUBLIC_SITE_URL) ||
@@ -10261,118 +10421,218 @@ async function initializePaystackInvoicePayment(
         environment: text(env.ENVIRONMENT) || "unknown",
         source: "luxsome_invoice",
         payment_option: option,
-        deposit_percentage: 70,
+        deposit_percentage: depositPercentage,
         checkout_amount: checkoutAmount
     };
 
-    const initialized = await paystackRequest(
-        env,
-        "/transaction/initialize",
-        {
-            method: "POST",
-            body: {
-                email: customerEmail,
-                amount: String(amountSubunit),
-                currency,
+    /*
+     * 8. Acquire the checkout reservation BEFORE
+     * communicating with Paystack.
+     */
+    const reservationResult =
+        await acquirePaystackCheckoutReservation(
+            db,
+            {
+                invoiceId: invoice.id,
                 reference,
-                callback_url: callbackUrl,
-                metadata: JSON.stringify(metadata)
+                amountSubunit,
+                currency,
+                customerEmail,
+                paymentOption: option,
+                expiresAt,
+                metadataJson: JSON.stringify(metadata)
             }
-        }
-    );
+        );
 
-    const authorizationUrl = text(
-        initialized?.data?.authorization_url
-    );
-    const accessCode = text(initialized?.data?.access_code);
-    const providerReference =
-        text(initialized?.data?.reference) || reference;
-
-    if (!authorizationUrl || !providerReference) {
-        throw new Error("Paystack did not return a checkout URL.");
+    if (!reservationResult.acquired) {
+        return reuseExistingCheckout(
+            reservationResult.reservation
+        );
     }
 
     /*
-     * Only after Paystack has successfully created the replacement checkout
-     * do we supersede older unpaid attempts. If Paystack initialization
-     * itself fails, an existing checkout remains usable.
+     * 9. Initialize the reserved Paystack transaction.
      */
-    const now = new Date().toISOString();
+    try {
+        const initialized = await paystackRequest(
+            env,
+            "/transaction/initialize",
+            {
+                method: "POST",
+                body: {
+                    email: customerEmail,
+                    amount: String(amountSubunit),
+                    currency,
+                    reference,
+                    callback_url: callbackUrl,
+                    metadata: JSON.stringify(metadata)
+                }
+            }
+        );
 
-    await env.DB.prepare(`
-        UPDATE payment_gateway_transactions
-        SET status = 'superseded',
-            updated_at = ?
-        WHERE invoice_id = ?
-          AND provider = 'paystack'
-          AND status IN ('initialized', 'pending')
-          AND invoice_payment_id IS NULL
-    `).bind(
-        now,
-        invoice.id
-    ).run();
+        const authorizationUrl = text(
+            initialized?.data?.authorization_url
+        );
 
-    const result = await env.DB.prepare(`
-        INSERT INTO payment_gateway_transactions (
-            invoice_id,
-            provider,
-            provider_reference,
-            access_code,
-            authorization_url,
-            status,
-            amount,
-            amount_subunit,
-            currency,
-            customer_email,
-            metadata_json,
-            created_at,
-            updated_at
-        )
-        VALUES (
-            ?, 'paystack', ?, ?, ?,
-            'initialized', ?, ?, ?, ?, ?,
-            ?, ?
-        )
-    `).bind(
-        invoice.id,
-        providerReference,
-        accessCode || null,
-        authorizationUrl,
-        checkoutAmount,
-        amountSubunit,
-        currency,
-        customerEmail,
-        JSON.stringify(metadata),
-        now,
-        now
-    ).run();
+        const accessCode = text(
+            initialized?.data?.access_code
+        );
 
-    const transactionId = Number(result.meta?.last_row_id || 0);
+        const providerReference = text(
+            initialized?.data?.reference
+        );
 
-    if (!transactionId) {
-        throw new Error("The Paystack checkout could not be recorded.");
+        if (providerReference !== reference) {
+            throw new Error(
+                "Paystack returned an unexpected transaction reference."
+            );
+        }
+
+        if (!authorizationUrl || !accessCode) {
+            throw new Error(
+                "Paystack did not return valid checkout information."
+            );
+        }
+
+        const checkoutUrl = new URL(authorizationUrl);
+
+        if (
+            checkoutUrl.protocol !== "https:" ||
+            checkoutUrl.hostname !== "checkout.paystack.com"
+        ) {
+            throw new Error(
+                "Paystack returned an invalid checkout URL."
+            );
+        }
+
+        /*
+         * 10. Update the existing reserved transaction.
+         *
+         * Do not overwrite a transaction that has
+         * already been finalized by another request.
+         */
+        const updatedAt = new Date().toISOString();
+
+        const updateResult = await db.prepare(`
+            UPDATE payment_gateway_transactions
+            SET
+                status = 'initialized',
+                authorization_url = ?,
+                access_code = ?,
+                provider_payload_json = ?,
+                gateway_response = ?,
+                updated_at = ?
+            WHERE invoice_id = ?
+              AND provider = 'paystack'
+              AND provider_reference = ?
+              AND status = 'initializing'
+              AND invoice_payment_id IS NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM payment_gateway_checkout_reservations
+                  WHERE invoice_id =
+                      payment_gateway_transactions.invoice_id
+                    AND provider = 'paystack'
+                    AND provider_reference =
+                        payment_gateway_transactions.provider_reference
+              )
+        `).bind(
+            authorizationUrl,
+            accessCode,
+            JSON.stringify(initialized),
+            text(initialized?.message) || null,
+            updatedAt,
+            invoice.id,
+            reference
+        ).run();
+
+        if (Number(updateResult.meta?.changes || 0) !== 1) {
+            throw new Error(
+                "The checkout state changed during initialization. Refresh the invoice before proceeding."
+            );
+        }
+
+        /*
+         * 11. Record checkout activity.
+         */
+        try {
+            await recordInvoiceActivity(db, {
+                invoiceId: invoice.id,
+                activityType: "payment_checkout_created",
+                title: "Online payment checkout created",
+                details:
+                    `${reference} for ` +
+                    `${formatInvoiceMoney(
+                        checkoutAmount,
+                        currency
+                    )} ` +
+                    `(${option === "deposit"
+                        ? "70% deposit"
+                        : "full balance"}).`,
+                actor: "system",
+                createdAt: updatedAt
+            });
+        } catch (activityError) {
+            console.error(
+                "Checkout activity logging failed",
+                activityError
+            );
+        }
+
+        /*
+         * 12. Preserve the existing response contract.
+         */
+        return {
+            id: Number(
+                reservationResult.reservation.id
+            ),
+            reference,
+            authorizationUrl,
+            accessCode,
+            amount: checkoutAmount,
+            paymentOption: option,
+            reused: false
+        };
+
+    } catch (error) {
+        /*
+         * 13. Preserve uncertain initialization attempts.
+         *
+         * A network failure does not prove that
+         * Paystack failed to create the checkout.
+         *
+         * Retain the reservation for reconciliation.
+         */
+        try {
+            await db.prepare(`
+                UPDATE payment_gateway_transactions
+                SET
+                    gateway_response = ?,
+                    updated_at = ?
+                WHERE invoice_id = ?
+                  AND provider = 'paystack'
+                  AND provider_reference = ?
+                  AND status = 'initializing'
+                  AND invoice_payment_id IS NULL
+            `).bind(
+                (
+                    error instanceof Error
+                        ? error.message
+                        : String(error)
+                ).slice(0, 2000),
+                new Date().toISOString(),
+                invoice.id,
+                reference
+            ).run();
+        } catch (databaseError) {
+            console.error(
+                "Unable to record checkout initialization error",
+                databaseError
+            );
+        }
+
+        throw error;
     }
-
-    await recordInvoiceActivity(env.DB, {
-        invoiceId: invoice.id,
-        activityType: "payment_checkout_created",
-        title: "Online payment checkout created",
-        details:
-            `${providerReference} for ` +
-            `${formatInvoiceMoney(checkoutAmount, currency)} (${option === "deposit" ? "70% deposit" : "full balance"}).`,
-        actor: "system",
-        createdAt: now
-    });
-
-    return {
-        id: transactionId,
-        reference: providerReference,
-        authorizationUrl,
-        accessCode,
-        amount: checkoutAmount,
-        paymentOption: option,
-        reused: false
-    };
 }
 
 async function verifyPaystackTransaction(env, reference) {
@@ -11167,6 +11427,23 @@ const markManualReview = db.prepare(`
                 activityError
             );
         }
+    }
+
+    /*
+    * Release the reservation after successful
+    * financial finalization.
+    */
+    try {
+        await releasePaystackCheckoutReservation(
+            db,
+            attempt.invoice_id,
+            reference
+        );
+    } catch (reservationError) {
+        console.error(
+            "Unable to release completed checkout reservation",
+            reservationError
+        );
     }
 
     /*
