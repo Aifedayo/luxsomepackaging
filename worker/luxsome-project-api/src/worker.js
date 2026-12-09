@@ -11508,6 +11508,230 @@ async function processPaystackReconciliation(env) {
 }
 
 
+async function getPaystackPaymentHealth(db) {
+    const now = new Date().toISOString();
+
+    const investigationBefore = new Date(
+        Date.now() - 24 * 60 * 60 * 1000
+    ).toISOString();
+
+    const results = await db.batch([
+        /*
+         * 1. Transaction status summary.
+         */
+        db.prepare(`
+            SELECT
+                status,
+                COUNT(*) AS total,
+                COALESCE(
+                    SUM(amount_subunit),
+                    0
+                ) AS amount_subunit
+            FROM payment_gateway_transactions
+            WHERE provider = 'paystack'
+            GROUP BY status
+            ORDER BY status
+        `),
+
+        /*
+         * 2. Payments requiring manual review.
+         */
+        db.prepare(`
+            SELECT
+                gateway.id,
+                gateway.provider_reference,
+                gateway.amount,
+                gateway.currency,
+                gateway.status,
+                gateway.review_reason,
+                gateway.created_at,
+                gateway.verified_at,
+                gateway.reconciled_at,
+                invoice.invoice_reference,
+                invoice.status AS invoice_status,
+                invoice.balance_due
+            FROM payment_gateway_transactions AS gateway
+            INNER JOIN invoices AS invoice
+                ON invoice.id = gateway.invoice_id
+            WHERE gateway.provider = 'paystack'
+              AND gateway.status = 'manual_review'
+            ORDER BY gateway.created_at ASC
+            LIMIT 100
+        `),
+
+        /*
+         * 3. Active checkout reservations.
+         */
+        db.prepare(`
+            SELECT
+                reservation.invoice_id,
+                reservation.provider_reference,
+                reservation.created_at,
+                gateway.status,
+                gateway.amount,
+                gateway.currency,
+                gateway.payment_option,
+                gateway.expires_at,
+                gateway.reconciliation_attempts,
+                gateway.reconciled_at,
+                gateway.gateway_response,
+                invoice.invoice_reference,
+                invoice.balance_due,
+                CASE
+                    WHEN gateway.expires_at IS NOT NULL
+                     AND gateway.expires_at <= ?
+                    THEN 1
+                    ELSE 0
+                END AS locally_expired
+            FROM payment_gateway_checkout_reservations
+                AS reservation
+            INNER JOIN payment_gateway_transactions
+                AS gateway
+                ON gateway.provider =
+                    reservation.provider
+               AND gateway.provider_reference =
+                    reservation.provider_reference
+               AND gateway.invoice_id =
+                    reservation.invoice_id
+            INNER JOIN invoices AS invoice
+                ON invoice.id = reservation.invoice_id
+            WHERE reservation.provider = 'paystack'
+            ORDER BY reservation.created_at ASC
+            LIMIT 100
+        `).bind(now),
+
+        /*
+         * 4. Unresolved transactions older than 24 hours.
+         */
+        db.prepare(`
+            SELECT
+                gateway.id,
+                gateway.provider_reference,
+                gateway.status,
+                gateway.amount,
+                gateway.currency,
+                gateway.created_at,
+                gateway.reconciled_at,
+                gateway.reconciliation_attempts,
+                gateway.gateway_response,
+                invoice.invoice_reference
+            FROM payment_gateway_transactions AS gateway
+            INNER JOIN invoices AS invoice
+                ON invoice.id = gateway.invoice_id
+            WHERE gateway.provider = 'paystack'
+              AND gateway.invoice_payment_id IS NULL
+              AND gateway.status <> 'success'
+              AND gateway.created_at <= ?
+            ORDER BY gateway.created_at ASC
+            LIMIT 100
+        `).bind(investigationBefore),
+
+        /*
+         * 5. Failed webhook events.
+         */
+        db.prepare(`
+            SELECT
+                id,
+                event_type,
+                provider_reference,
+                error_message,
+                received_at,
+                updated_at
+            FROM payment_gateway_webhook_events
+            WHERE provider = 'paystack'
+              AND status = 'failed'
+            ORDER BY updated_at DESC
+            LIMIT 100
+        `),
+
+        /*
+         * 6. Receipt delivery status.
+         */
+        db.prepare(`
+            SELECT
+                status,
+                COUNT(*) AS total,
+                SUM(
+                    CASE
+                        WHEN status = 'failed'
+                         AND next_attempt_at IS NULL
+                        THEN 1
+                        ELSE 0
+                    END
+                ) AS exhausted
+            FROM payment_gateway_receipt_outbox
+            GROUP BY status
+        `),
+
+        /*
+         * 7. Successful transactions with missing
+         * or inconsistent financial records.
+         */
+        db.prepare(`
+            SELECT
+                gateway.id,
+                gateway.provider_reference,
+                gateway.invoice_id,
+                gateway.invoice_payment_id,
+                gateway.amount,
+                gateway.currency,
+                gateway.verified_at,
+                invoice.invoice_reference
+            FROM payment_gateway_transactions AS gateway
+            INNER JOIN invoices AS invoice
+                ON invoice.id = gateway.invoice_id
+            LEFT JOIN invoice_payments AS payment
+                ON payment.id =
+                    gateway.invoice_payment_id
+            WHERE gateway.provider = 'paystack'
+              AND gateway.status = 'success'
+              AND (
+                  payment.id IS NULL
+                  OR payment.invoice_id <>
+                      gateway.invoice_id
+                  OR COALESCE(payment.provider, '') <>
+                      'paystack'
+                  OR COALESCE(
+                      payment.provider_reference,
+                      ''
+                  ) <> gateway.provider_reference
+                  OR CAST(
+                      ROUND(payment.amount * 100)
+                      AS INTEGER
+                  ) <> gateway.amount_subunit
+              )
+            ORDER BY gateway.created_at ASC
+            LIMIT 100
+        `)
+    ]);
+
+    return {
+        generatedAt: now,
+
+        transactionSummary:
+            results[0].results || [],
+
+        manualReview:
+            results[1].results || [],
+
+        checkoutReservations:
+            results[2].results || [],
+
+        unresolvedTransactions:
+            results[3].results || [],
+
+        failedWebhooks:
+            results[4].results || [],
+
+        receiptSummary:
+            results[5].results || [],
+
+        integrityIssues:
+            results[6].results || []
+    };
+}
+
+
 async function flagPaystackTransactionForManualReview(
     env,
     attempt,
