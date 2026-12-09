@@ -217,8 +217,28 @@ export default {
     },
 
     async scheduled(controller, env, ctx) {
-        ctx.waitUntil(expireCompletedClientPortals(env.DB));
-        ctx.waitUntil(runInventoryLowStockAlertScan(env));
+        ctx.waitUntil(
+            expireCompletedClientPortals(env.DB)
+        );
+
+        ctx.waitUntil(
+            runInventoryLowStockAlertScan(env)
+        );
+
+        if (
+            text(env.PAYSTACK_RECEIPT_OUTBOX_ENABLED)
+                .toLowerCase() === "true"
+        ) {
+            ctx.waitUntil(
+                processPaystackReceiptOutbox(env)
+                    .catch(error => {
+                        console.error(
+                            "Scheduled Paystack receipt processing failed",
+                            error
+                        );
+                    })
+            );
+        }
     }
 };
 
@@ -8876,6 +8896,383 @@ async function handleAdminInvoicePaymentDelete(
     );
 }
 
+const PAYSTACK_RECEIPT_OUTBOX_CONFIG = {
+    batchSize: 10,
+    maxAttempts: 6,
+    leaseMinutes: 5,
+    retryMinutes: [5, 15, 30, 60, 180]
+};
+
+
+async function claimPaystackReceiptOutboxItem(
+    db,
+    paymentId
+) {
+    const now = new Date().toISOString();
+
+    const leaseToken = crypto.randomUUID();
+
+    const leaseUntil = new Date(
+        Date.now() +
+        PAYSTACK_RECEIPT_OUTBOX_CONFIG.leaseMinutes *
+        60 * 1000
+    ).toISOString();
+
+    const result = await db.prepare(`
+        UPDATE payment_gateway_receipt_outbox
+        SET
+            status = 'sending',
+            attempts = attempts + 1,
+            lease_token = ?,
+            lease_until = ?,
+            updated_at = ?
+        WHERE invoice_payment_id = ?
+          AND attempts < ?
+          AND (
+              (
+                  status IN ('pending', 'failed')
+                  AND next_attempt_at IS NOT NULL
+                  AND next_attempt_at <= ?
+              )
+              OR
+              (
+                  status = 'sending'
+                  AND lease_until IS NOT NULL
+                  AND lease_until <= ?
+              )
+          )
+    `).bind(
+        leaseToken,
+        leaseUntil,
+        now,
+        paymentId,
+        PAYSTACK_RECEIPT_OUTBOX_CONFIG.maxAttempts,
+        now,
+        now
+    ).run();
+
+    if (Number(result.meta?.changes || 0) !== 1) {
+        return null;
+    }
+
+    return await db.prepare(`
+        SELECT *
+        FROM payment_gateway_receipt_outbox
+        WHERE invoice_payment_id = ?
+          AND lease_token = ?
+        LIMIT 1
+    `).bind(
+        paymentId,
+        leaseToken
+    ).first();
+}
+
+
+async function markPaystackReceiptOutboxSent(
+    db,
+    paymentId,
+    leaseToken
+) {
+    const now = new Date().toISOString();
+
+    const result = await db.prepare(`
+        UPDATE payment_gateway_receipt_outbox
+        SET
+            status = 'sent',
+            next_attempt_at = NULL,
+            lease_until = NULL,
+            lease_token = NULL,
+            last_error = NULL,
+            updated_at = ?
+        WHERE invoice_payment_id = ?
+          AND status = 'sending'
+          AND lease_token = ?
+          AND EXISTS (
+              SELECT 1
+              FROM invoice_payments
+              WHERE id = ?
+                AND receipt_sent_at IS NOT NULL
+                AND trim(receipt_sent_at) <> ''
+          )
+    `).bind(
+        now,
+        paymentId,
+        leaseToken,
+        paymentId
+    ).run();
+
+    return Number(result.meta?.changes || 0) === 1;
+}
+
+
+async function markPaystackReceiptOutboxFailed(
+    db,
+    item,
+    error
+) {
+    const now = new Date().toISOString();
+
+    const attempts = Number(item.attempts || 0);
+
+    const exhausted =
+        attempts >=
+        PAYSTACK_RECEIPT_OUTBOX_CONFIG.maxAttempts;
+
+    const retryIndex = Math.max(
+        0,
+        Math.min(
+            attempts - 1,
+            PAYSTACK_RECEIPT_OUTBOX_CONFIG
+                .retryMinutes.length - 1
+        )
+    );
+
+    const retryMinutes =
+        PAYSTACK_RECEIPT_OUTBOX_CONFIG
+            .retryMinutes[retryIndex];
+
+    const nextAttemptAt = exhausted
+        ? null
+        : new Date(
+            Date.now() + retryMinutes * 60 * 1000
+        ).toISOString();
+
+    const errorMessage = (
+        error instanceof Error
+            ? error.message
+            : String(error || "Receipt delivery failed.")
+    ).slice(0, 2000);
+
+    const result = await db.prepare(`
+        UPDATE payment_gateway_receipt_outbox
+        SET
+            status = 'failed',
+            next_attempt_at = ?,
+            lease_until = NULL,
+            lease_token = NULL,
+            last_error = ?,
+            updated_at = ?
+        WHERE invoice_payment_id = ?
+          AND status = 'sending'
+          AND lease_token = ?
+    `).bind(
+        nextAttemptAt,
+        errorMessage,
+        now,
+        item.invoice_payment_id,
+        item.lease_token
+    ).run();
+
+    return {
+        updated:
+            Number(result.meta?.changes || 0) === 1,
+        exhausted,
+        nextAttemptAt
+    };
+}
+
+
+async function processPaystackReceiptOutbox(env) {
+    const db = env.DB;
+
+    const now = new Date().toISOString();
+
+    const summary = {
+        selected: 0,
+        claimed: 0,
+        sent: 0,
+        failed: 0,
+        skipped: 0,
+        exhausted: 0
+    };
+
+    /*
+     * 1. Repair outbox records where receipt delivery
+     * was recorded but the outbox was not updated.
+     */
+    await db.prepare(`
+        UPDATE payment_gateway_receipt_outbox
+        SET
+            status = 'sent',
+            next_attempt_at = NULL,
+            lease_until = NULL,
+            lease_token = NULL,
+            last_error = NULL,
+            updated_at = ?
+        WHERE status <> 'sent'
+          AND EXISTS (
+              SELECT 1
+              FROM invoice_payments
+              WHERE id =
+                  payment_gateway_receipt_outbox.invoice_payment_id
+                AND receipt_sent_at IS NOT NULL
+                AND trim(receipt_sent_at) <> ''
+          )
+    `).bind(now).run();
+
+    /*
+     * 2. Recover expired leases that have exhausted
+     * their automatic retry allowance.
+     */
+    await db.prepare(`
+        UPDATE payment_gateway_receipt_outbox
+        SET
+            status = 'failed',
+            next_attempt_at = NULL,
+            lease_until = NULL,
+            lease_token = NULL,
+            last_error = COALESCE(
+                last_error,
+                'Processing lease expired after final attempt.'
+            ),
+            updated_at = ?
+        WHERE status = 'sending'
+          AND lease_until <= ?
+          AND attempts >= ?
+    `).bind(
+        now,
+        now,
+        PAYSTACK_RECEIPT_OUTBOX_CONFIG.maxAttempts
+    ).run();
+
+    /*
+     * 3. Retrieve eligible receipt records.
+     */
+    const dueItems = await db.prepare(`
+        SELECT invoice_payment_id
+        FROM payment_gateway_receipt_outbox
+        WHERE attempts < ?
+          AND (
+              (
+                  status IN ('pending', 'failed')
+                  AND next_attempt_at IS NOT NULL
+                  AND next_attempt_at <= ?
+              )
+              OR
+              (
+                  status = 'sending'
+                  AND lease_until IS NOT NULL
+                  AND lease_until <= ?
+              )
+          )
+        ORDER BY
+            COALESCE(next_attempt_at, lease_until),
+            created_at
+        LIMIT ?
+    `).bind(
+        PAYSTACK_RECEIPT_OUTBOX_CONFIG.maxAttempts,
+        now,
+        now,
+        PAYSTACK_RECEIPT_OUTBOX_CONFIG.batchSize
+    ).all();
+
+    const items = dueItems.results || [];
+
+    summary.selected = items.length;
+
+    /*
+     * 4. Process receipts individually.
+     */
+    for (const candidate of items) {
+        let item = null;
+
+        try {
+            item = await claimPaystackReceiptOutboxItem(
+                db,
+                candidate.invoice_payment_id
+            );
+
+            if (!item) {
+                summary.skipped += 1;
+                continue;
+            }
+
+            summary.claimed += 1;
+
+            /*
+             * 5. Use the existing receipt email function.
+             */
+            const delivery =
+                await sendAutomaticPaymentReceipt(
+                    env,
+                    item.invoice_payment_id
+                );
+
+            if (
+                delivery?.sent === true ||
+                delivery?.alreadySent === true
+            ) {
+                const marked =
+                    await markPaystackReceiptOutboxSent(
+                        db,
+                        item.invoice_payment_id,
+                        item.lease_token
+                    );
+
+                if (marked) {
+                    summary.sent += 1;
+                } else {
+                    summary.skipped += 1;
+                }
+
+                continue;
+            }
+
+            throw new Error(
+                delivery?.error ||
+                delivery?.reason ||
+                "Receipt delivery was unsuccessful."
+            );
+
+        } catch (error) {
+            summary.failed += 1;
+
+            console.error(
+                "Paystack receipt outbox processing failed",
+                {
+                    paymentId:
+                        candidate.invoice_payment_id,
+                    error:
+                        error instanceof Error
+                            ? error.message
+                            : String(error)
+                }
+            );
+
+            if (item) {
+                try {
+                    const failure =
+                        await markPaystackReceiptOutboxFailed(
+                            db,
+                            item,
+                            error
+                        );
+
+                    if (
+                        failure.updated &&
+                        failure.exhausted
+                    ) {
+                        summary.exhausted += 1;
+                    }
+
+                } catch (databaseError) {
+                    console.error(
+                        "Unable to update failed receipt outbox item",
+                        databaseError
+                    );
+                }
+            }
+        }
+    }
+
+    console.info(
+        "Paystack receipt outbox processing completed",
+        summary
+    );
+
+    return summary;
+}
+
 async function sendAutomaticPaymentReceipt(
     env,
     paymentId
@@ -8969,9 +9366,12 @@ async function sendAutomaticPaymentReceipt(
         method: "POST",
         headers: {
             Authorization: `Bearer ${env.RESEND_API_KEY}`,
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "Idempotency-Key":
+                `luxsome-${text(env.ENVIRONMENT) || "unknown"}-receipt-${payment.receipt_token}`
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000)
     });
 
     const resendData = await safeJson(resendResponse);
