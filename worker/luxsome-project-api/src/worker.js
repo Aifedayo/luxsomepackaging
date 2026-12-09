@@ -8177,13 +8177,16 @@ async function handleAdminInvoicePaymentList(
     );
 }
 
+
 async function handleAdminInvoicePaymentCreate(
     request,
     env,
     invoiceReference
 ) {
+    const db = env.DB;
+
     const invoice = await getInvoiceByReference(
-        env.DB,
+        db,
         invoiceReference
     );
 
@@ -8211,18 +8214,33 @@ async function handleAdminInvoicePaymentCreate(
         );
     }
 
+    /*
+     * 1. Validate payment information.
+     */
     const body = await request.json().catch(() => ({}));
-    const amount = Math.max(0, Number(body.amount) || 0);
+
+    const rawAmount = Number(body.amount);
+    const amountSubunit = Math.round(rawAmount * 100);
+
     const paymentDate = text(body.paymentDate);
     const paymentMethod = text(body.paymentMethod);
-    const paymentReference = text(body.paymentReference).slice(0, 200);
+
+    const paymentReference =
+        text(body.paymentReference).slice(0, 200);
+
     const notes = text(body.notes).slice(0, 2000);
 
-    if (!amount) {
+    if (
+        !Number.isFinite(rawAmount) ||
+        !Number.isSafeInteger(amountSubunit) ||
+        amountSubunit <= 0 ||
+        Math.abs(rawAmount - amountSubunit / 100) > 0.00000001
+    ) {
         return jsonResponse(
             {
                 success: false,
-                message: "Enter a payment amount greater than zero."
+                message:
+                    "Enter a valid payment amount greater than zero with no more than two decimal places."
             },
             422,
             request,
@@ -8254,28 +8272,23 @@ async function handleAdminInvoicePaymentCreate(
         );
     }
 
-    const currentPaid = Number(invoice.amount_paid || 0);
-    const grandTotal = Number(invoice.grand_total || 0);
-    const newAmountPaid = currentPaid + amount;
-
-    if (newAmountPaid > grandTotal) {
-        return jsonResponse(
-            {
-                success: false,
-                message:
-                    "The payment is greater than the remaining invoice balance."
-            },
-            422,
-            request,
-            env
-        );
-    }
-
+    const amount = amountSubunit / 100;
     const now = new Date().toISOString();
-    const receiptReference = await generateReceiptReference(env.DB);
+
     const receiptToken = generatePublicToken();
 
-    const result = await env.DB.prepare(`
+    const receiptPrefix =
+        `RCT-${new Date(now).getUTCFullYear()}-`;
+
+    /*
+     * 2. Insert the payment conditionally.
+     *
+     * The current outstanding balance is calculated
+     * directly from recorded payments.
+     *
+     * Receipt allocation happens inside the INSERT.
+     */
+    const insertPayment = db.prepare(`
         INSERT INTO invoice_payments (
             invoice_id,
             receipt_reference,
@@ -8289,10 +8302,48 @@ async function handleAdminInvoicePaymentCreate(
             created_at,
             updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'admin', ?, ?)
+        SELECT
+            invoice.id,
+            (${buildNextReceiptReferenceSql()}),
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            'admin',
+            ?,
+            ?
+        FROM invoices AS invoice
+        WHERE invoice.id = ?
+          AND invoice.status NOT IN (
+              'cancelled',
+              'void'
+          )
+          AND (
+              CAST(
+                  ROUND(invoice.grand_total * 100)
+                  AS INTEGER
+              )
+              -
+              COALESCE(
+                  (
+                      SELECT SUM(
+                          CAST(
+                              ROUND(amount * 100)
+                              AS INTEGER
+                          )
+                      )
+                      FROM invoice_payments
+                      WHERE invoice_id = invoice.id
+                  ),
+                  0
+              )
+          ) >= ?
     `).bind(
-        invoice.id,
-        receiptReference,
+        receiptPrefix,
+        receiptPrefix,
+        `${receiptPrefix}%`,
         receiptToken,
         amount,
         paymentDate,
@@ -8300,38 +8351,218 @@ async function handleAdminInvoicePaymentCreate(
         paymentReference || null,
         notes || null,
         now,
-        now
-    ).run();
-
-    const paymentId = result.meta?.last_row_id;
-
-    if (!paymentId) {
-        throw new Error("The payment could not be recorded.");
-    }
-
-    await recalculateInvoicePaymentTotals(
-        env.DB,
+        now,
         invoice.id,
-        now
+        amountSubunit
     );
 
-    await recordInvoiceActivity(env.DB, {
-        invoiceId: invoice.id,
-        activityType: "payment_recorded",
-        title: "Payment recorded",
-        details: [
-            `Amount: ${formatInvoiceMoney(amount, invoice.currency)}.`,
-            `Method: ${paymentMethod}.`,
-            paymentReference
-                ? `Reference: ${paymentReference}.`
-                : ""
-        ].filter(Boolean).join(" "),
-        actor: "admin",
-        createdAt: now
-    });
+    /*
+     * 3. Recalculate invoice totals only if the
+     * payment was successfully inserted.
+     *
+     * The unique receipt token identifies the
+     * payment created by this request.
+     */
+    const updateInvoice = db.prepare(`
+        WITH totals AS (
+            SELECT
+                COALESCE(
+                    SUM(
+                        CAST(
+                            ROUND(amount * 100)
+                            AS INTEGER
+                        )
+                    ),
+                    0
+                ) AS paid_subunit
+            FROM invoice_payments
+            WHERE invoice_id = ?
+        )
+        UPDATE invoices
+        SET
+            amount_paid = (
+                SELECT paid_subunit / 100.0
+                FROM totals
+            ),
 
+            balance_due = MAX(
+                0,
+                CAST(
+                    ROUND(grand_total * 100)
+                    AS INTEGER
+                ) -
+                (SELECT paid_subunit FROM totals)
+            ) / 100.0,
+
+            status = CASE
+                WHEN status IN ('cancelled', 'void')
+                    THEN status
+
+                WHEN grand_total > 0
+                    AND (SELECT paid_subunit FROM totals)
+                        >= CAST(
+                            ROUND(grand_total * 100)
+                            AS INTEGER
+                        )
+                    THEN 'paid'
+
+                WHEN (SELECT paid_subunit FROM totals) > 0
+                    THEN 'partially_paid'
+
+                ELSE status
+            END,
+
+            payment_confirmation_status = NULL,
+            updated_at = ?
+
+        WHERE id = ?
+          AND EXISTS (
+              SELECT 1
+              FROM invoice_payments
+              WHERE invoice_id = ?
+                AND receipt_token = ?
+          )
+    `).bind(
+        invoice.id,
+        now,
+        invoice.id,
+        invoice.id,
+        receiptToken
+    );
+
+    /*
+     * 4. Execute both operations atomically.
+     */
+    const results = await db.batch([
+        insertPayment,
+        updateInvoice
+    ]);
+
+    const paymentInserted =
+        Number(results[0]?.meta?.changes || 0) > 0;
+
+    /*
+     * 5. Handle a rejected payment.
+     */
+    if (!paymentInserted) {
+        const currentInvoice = await getInvoiceByReference(
+            db,
+            invoiceReference
+        );
+
+        if (!currentInvoice) {
+            return jsonResponse(
+                {
+                    success: false,
+                    message: "Invoice not found."
+                },
+                404,
+                request,
+                env
+            );
+        }
+
+        if (
+            ["cancelled", "void"].includes(
+                currentInvoice.status
+            )
+        ) {
+            return jsonResponse(
+                {
+                    success: false,
+                    message:
+                        "Payments cannot be added to this invoice."
+                },
+                409,
+                request,
+                env
+            );
+        }
+
+        return jsonResponse(
+            {
+                success: false,
+                message:
+                    "The payment is greater than the remaining invoice balance.",
+                invoice: {
+                    invoiceReference,
+                    status: currentInvoice.status,
+                    amountPaid: Number(
+                        currentInvoice.amount_paid || 0
+                    ),
+                    balanceDue: Number(
+                        currentInvoice.balance_due || 0
+                    )
+                }
+            },
+            422,
+            request,
+            env
+        );
+    }
+
+    /*
+     * 6. Retrieve the committed payment.
+     */
+    const payment = await db.prepare(`
+        SELECT
+            id,
+            receipt_reference,
+            receipt_token,
+            amount,
+            payment_date,
+            payment_method
+        FROM invoice_payments
+        WHERE receipt_token = ?
+          AND invoice_id = ?
+        LIMIT 1
+    `).bind(
+        receiptToken,
+        invoice.id
+    ).first();
+
+    if (!payment) {
+        throw new Error(
+            "The recorded payment could not be retrieved."
+        );
+    }
+
+    /*
+     * 7. Record invoice activity.
+     *
+     * Activity logging must not invalidate an
+     * already committed financial transaction.
+     */
+    try {
+        await recordInvoiceActivity(db, {
+            invoiceId: invoice.id,
+            activityType: "payment_recorded",
+            title: "Payment recorded",
+            details: [
+                `Amount: ${formatInvoiceMoney(
+                    amount,
+                    invoice.currency
+                )}.`,
+                `Method: ${paymentMethod}.`,
+                paymentReference
+                    ? `Reference: ${paymentReference}.`
+                    : ""
+            ].filter(Boolean).join(" "),
+            actor: "admin",
+            createdAt: now
+        });
+    } catch (activityError) {
+        console.error(
+            "Manual payment activity logging failed",
+            activityError
+        );
+    }
+
+    /*
+     * 8. Preserve the existing API response.
+     */
     const updatedInvoice = await getInvoiceByReference(
-        env.DB,
+        db,
         invoiceReference
     );
 
@@ -8340,18 +8571,22 @@ async function handleAdminInvoicePaymentCreate(
             success: true,
             message: "Payment recorded and receipt created.",
             payment: {
-                id: paymentId,
-                receiptReference,
-                receiptToken,
-                amount,
-                paymentDate,
-                paymentMethod
+                id: Number(payment.id),
+                receiptReference: payment.receipt_reference,
+                receiptToken: payment.receipt_token,
+                amount: Number(payment.amount),
+                paymentDate: payment.payment_date,
+                paymentMethod: payment.payment_method
             },
             invoice: {
                 invoiceReference,
                 status: updatedInvoice.status,
-                amountPaid: Number(updatedInvoice.amount_paid || 0),
-                balanceDue: Number(updatedInvoice.balance_due || 0)
+                amountPaid: Number(
+                    updatedInvoice.amount_paid || 0
+                ),
+                balanceDue: Number(
+                    updatedInvoice.balance_due || 0
+                )
             }
         },
         201,
