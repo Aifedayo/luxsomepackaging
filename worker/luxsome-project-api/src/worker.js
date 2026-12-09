@@ -10152,18 +10152,45 @@ async function verifyPaystackTransaction(env, reference) {
     );
 }
 
+
 async function flagPaystackTransactionForManualReview(
     env,
     attempt,
     verifiedPayload,
     reason
 ) {
+    const db = env.DB;
     const data = verifiedPayload?.data || {};
     const now = new Date().toISOString();
 
-    await env.DB.prepare(`
+    const reviewReason =
+        text(reason).slice(0, 2000) ||
+        "Payment requires administrative review.";
+
+    /*
+     * Only verified successful provider payments
+     * should enter this review workflow.
+     */
+    if (
+        text(data.status) !== "success" ||
+        text(data.reference) !== attempt.provider_reference
+    ) {
+        throw new Error(
+            "Cannot flag an unverified or mismatched payment for manual review."
+        );
+    }
+
+    /*
+     * Preserve the verified provider information.
+     *
+     * Do not overwrite an already recorded payment.
+     * Preserve the original reason on repeated calls.
+     */
+    const result = await db.prepare(`
         UPDATE payment_gateway_transactions
-        SET status = 'manual_review',
+        SET
+            status = 'manual_review',
+            review_reason = ?,
             provider_transaction_id = ?,
             channel = ?,
             fees_subunit = ?,
@@ -10173,35 +10200,104 @@ async function flagPaystackTransactionForManualReview(
             provider_payload_json = ?,
             updated_at = ?
         WHERE id = ?
+          AND provider = 'paystack'
+          AND provider_reference = ?
+          AND invoice_payment_id IS NULL
+          AND status NOT IN (
+              'success',
+              'manual_review'
+          )
     `).bind(
+        reviewReason,
         data.id ? String(data.id) : null,
         text(data.channel) || null,
         Number(data.fees || 0),
-        reason,
-        text(data.paid_at || data.paidAt) || null,
+        text(data.gateway_response || data.message) || null,
+        text(data.paid_at || data.paidAt) || now,
         now,
         JSON.stringify(verifiedPayload || {}),
         now,
-        attempt.id
+        attempt.id,
+        attempt.provider_reference
     ).run();
 
-    await recordInvoiceActivity(env.DB, {
-        invoiceId: attempt.invoice_id,
-        activityType: "payment_manual_review",
-        title: "Paystack payment needs review",
-        details:
-            `${attempt.provider_reference}: ${reason}`,
-        actor: "system",
-        createdAt: now
-    });
+    /*
+     * Retrieve the current committed state.
+     */
+    const current = await db.prepare(`
+        SELECT
+            gateway.status,
+            gateway.review_reason,
+            gateway.invoice_payment_id,
+            gateway.provider_reference,
+            gateway.invoice_id,
+            invoice.invoice_reference
+        FROM payment_gateway_transactions AS gateway
+        INNER JOIN invoices AS invoice
+            ON invoice.id = gateway.invoice_id
+        WHERE gateway.id = ?
+        LIMIT 1
+    `).bind(attempt.id).first();
+
+    if (!current) {
+        throw new Error(
+            "Payment gateway transaction not found."
+        );
+    }
+
+    /*
+     * Another request may have finalized the payment.
+     */
+    if (
+        current.status === "success" &&
+        current.invoice_payment_id
+    ) {
+        return {
+            alreadyProcessed: true,
+            success: true,
+            status: "success",
+            invoiceReference: current.invoice_reference,
+            paymentId: Number(current.invoice_payment_id)
+        };
+    }
+
+    if (current.status !== "manual_review") {
+        throw new Error(
+            "Unable to move the payment into manual review."
+        );
+    }
+
+    /*
+     * Record activity only when the transaction
+     * first enters manual review.
+     */
+    if (Number(result.meta?.changes || 0) > 0) {
+        try {
+            await recordInvoiceActivity(db, {
+                invoiceId: current.invoice_id,
+                activityType: "payment_manual_review",
+                title: "Paystack payment needs review",
+                details:
+                    `${current.provider_reference}: ` +
+                    `${current.review_reason}`,
+                actor: "system",
+                createdAt: now
+            });
+        } catch (activityError) {
+            console.error(
+                "Manual review activity logging failed",
+                activityError
+            );
+        }
+    }
 
     return {
         alreadyProcessed: false,
         success: false,
         status: "manual_review",
         requiresReview: true,
-        invoiceReference: attempt.invoice_reference,
-        reason
+        invoiceReference: current.invoice_reference,
+        reason: current.review_reason
     };
 }
 
@@ -10354,55 +10450,13 @@ async function finalizeSuccessfulPaystackPayment(
     }
 
     if (validationError) {
-        await db.prepare(`
-            UPDATE payment_gateway_transactions
-            SET
-                status = 'manual_review',
-                review_reason = ?,
-                provider_transaction_id = ?,
-                provider_payload_json = ?,
-                gateway_response = ?,
-                paid_at = ?,
-                verified_at = ?,
-                updated_at = ?
-            WHERE id = ?
-              AND invoice_payment_id IS NULL
-              AND status <> 'success'
-        `).bind(
-            validationError,
-            providerTransactionId,
-            payloadJson,
-            gatewayResponse,
-            text(data.paid_at || data.paidAt) || now,
-            now,
-            now,
-            attempt.id
-        ).run();
-
-        const current = await db.prepare(`
-            SELECT status, invoice_payment_id
-            FROM payment_gateway_transactions
-            WHERE id = ?
-        `).bind(attempt.id).first();
-
-        if (current?.invoice_payment_id) {
-            return {
-                alreadyProcessed: true,
-                success: true,
-                invoiceReference: attempt.invoice_reference,
-                paymentId: Number(current.invoice_payment_id)
-            };
-        }
-
-        return {
-            alreadyProcessed: false,
-            success: false,
-            status: "manual_review",
-            requiresReview: true,
-            invoiceReference: attempt.invoice_reference,
-            reason: validationError
-        };
-    }
+    return await flagPaystackTransactionForManualReview(
+        env,
+        attempt,
+        verifiedPayload,
+        validationError
+    );
+}
 
     /*
      * 5. Prepare payment and receipt information.
@@ -10651,42 +10705,105 @@ async function finalizeSuccessfulPaystackPayment(
      * 9. Preserve successful provider payments that
      * cannot safely be applied to the invoice.
      */
-    const markManualReview = db.prepare(`
-        UPDATE payment_gateway_transactions
-        SET
-            status = 'manual_review',
-            review_reason = COALESCE(
-                review_reason,
-                CASE
-                    WHEN status = 'superseded'
-                        THEN 'A superseded checkout was paid.'
-                    WHEN status = 'reversed'
-                        THEN 'Conflicting provider payment statuses.'
-                    ELSE
-                        'Verified payment could not safely be applied to the invoice.'
-                END
-            ),
-            provider_transaction_id = ?,
-            channel = ?,
-            fees_subunit = ?,
-            gateway_response = ?,
-            provider_payload_json = ?,
-            paid_at = ?,
-            verified_at = ?,
-            updated_at = ?
-        WHERE id = ?
-          AND invoice_payment_id IS NULL
-    `).bind(
-        providerTransactionId,
-        channel,
-        feesSubunit,
-        gatewayResponse,
-        payloadJson,
-        paidAt,
-        now,
-        now,
-        attempt.id
-    );
+    
+const markManualReview = db.prepare(`
+    UPDATE payment_gateway_transactions
+    SET
+        status = 'manual_review',
+        review_reason = COALESCE(
+            review_reason,
+            CASE
+                WHEN status = 'superseded'
+                    THEN 'A superseded checkout was paid.'
+
+                WHEN status = 'reversed'
+                    THEN 'Conflicting provider payment statuses.'
+
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM invoices
+                    WHERE id = payment_gateway_transactions.invoice_id
+                      AND status IN ('cancelled', 'void')
+                )
+                    THEN 'Payment received for a cancelled or void invoice.'
+
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM invoices
+                    WHERE id = payment_gateway_transactions.invoice_id
+                      AND status = 'draft'
+                )
+                    THEN 'Payment received for a draft invoice.'
+
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM invoices
+                    WHERE id = payment_gateway_transactions.invoice_id
+                      AND UPPER(currency) <>
+                          UPPER(payment_gateway_transactions.currency)
+                )
+                    THEN 'Invoice currency has changed since checkout initialization.'
+
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM invoice_payments
+                    WHERE provider = 'paystack'
+                      AND provider_reference =
+                          payment_gateway_transactions.provider_reference
+                )
+                    THEN 'Existing payment record requires reconciliation.'
+
+                WHEN (
+                    SELECT
+                        CAST(
+                            ROUND(invoice.grand_total * 100)
+                            AS INTEGER
+                        ) -
+                        COALESCE(
+                            (
+                                SELECT SUM(
+                                    CAST(
+                                        ROUND(amount * 100)
+                                        AS INTEGER
+                                    )
+                                )
+                                FROM invoice_payments
+                                WHERE invoice_id = invoice.id
+                            ),
+                            0
+                        )
+                    FROM invoices AS invoice
+                    WHERE invoice.id =
+                        payment_gateway_transactions.invoice_id
+                ) < amount_subunit
+                    THEN 'Verified payment exceeds the outstanding invoice balance.'
+
+                ELSE
+                    'Verified payment could not safely be applied to the invoice.'
+            END
+        ),
+        provider_transaction_id = ?,
+        channel = ?,
+        fees_subunit = ?,
+        gateway_response = ?,
+        provider_payload_json = ?,
+        paid_at = ?,
+        verified_at = ?,
+        updated_at = ?
+    WHERE id = ?
+      AND invoice_payment_id IS NULL
+`).bind(
+    providerTransactionId,
+    channel,
+    feesSubunit,
+    gatewayResponse,
+    payloadJson,
+    paidAt,
+    now,
+    now,
+    attempt.id
+);
+
 
     /*
      * 10. Queue the receipt without sending it.
