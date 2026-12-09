@@ -11714,7 +11714,25 @@ function constantTimeStringEqual(left, right) {
     return difference === 0;
 }
 
+
 async function handlePaystackWebhook(request, env) {
+    const db = env.DB;
+
+    /*
+     * 1. Validate request method and configuration.
+     */
+    if (request.method !== "POST") {
+        return new Response(
+            "Method not allowed.",
+            {
+                status: 405,
+                headers: {
+                    Allow: "POST"
+                }
+            }
+        );
+    }
+
     if (!env.PAYSTACK_SECRET_KEY) {
         return new Response(
             "Paystack is not configured.",
@@ -11722,11 +11740,24 @@ async function handlePaystackWebhook(request, env) {
         );
     }
 
+    /*
+     * 2. Read the original request body.
+     *
+     * Signature validation must use the original
+     * payload rather than re-serialized JSON.
+     */
     const rawBody = await request.text();
 
     const suppliedSignature = text(
         request.headers.get("x-paystack-signature")
     ).toLowerCase();
+
+    if (!/^[a-f0-9]{128}$/.test(suppliedSignature)) {
+        return new Response(
+            "Invalid signature.",
+            { status: 401 }
+        );
+    }
 
     const expectedSignature = await paystackSignatureHex(
         env.PAYSTACK_SECRET_KEY,
@@ -11734,7 +11765,6 @@ async function handlePaystackWebhook(request, env) {
     );
 
     if (
-        !suppliedSignature ||
         !constantTimeStringEqual(
             suppliedSignature,
             expectedSignature
@@ -11746,6 +11776,9 @@ async function handlePaystackWebhook(request, env) {
         );
     }
 
+    /*
+     * 3. Parse and validate the authenticated event.
+     */
     let event;
 
     try {
@@ -11757,103 +11790,303 @@ async function handlePaystackWebhook(request, env) {
         );
     }
 
+    if (
+        !event ||
+        typeof event !== "object" ||
+        Array.isArray(event) ||
+        typeof event.event !== "string"
+    ) {
+        return new Response(
+            "Invalid webhook event.",
+            { status: 400 }
+        );
+    }
+
+    const eventType = text(event.event);
+    const reference = text(event?.data?.reference);
     const eventHash = await sha256Hex(rawBody);
     const now = new Date().toISOString();
 
-    await env.DB.prepare(`
-        INSERT OR IGNORE
-        INTO payment_gateway_webhook_events (
-            provider,
-            event_hash,
-            event_type,
-            provider_reference,
-            status,
-            payload_json,
-            received_at,
-            updated_at
-        )
-        VALUES (
-            'paystack',
-            ?, ?, ?,
-            'received',
-            ?, ?, ?
-        )
-    `).bind(
-        eventHash,
-        text(event?.event) || "unknown",
-        text(event?.data?.reference) || null,
-        rawBody,
-        now,
-        now
-    ).run();
-
-    const storedEvent = await env.DB.prepare(`
-        SELECT *
-        FROM payment_gateway_webhook_events
-        WHERE provider = 'paystack'
-          AND event_hash = ?
-        LIMIT 1
-    `).bind(eventHash).first();
-
-    if (storedEvent?.status === "processed") {
-        return new Response("OK", { status: 200 });
-    }
+    let storedEvent = null;
 
     try {
-        if (event?.event === "charge.success") {
-            const reference = text(event?.data?.reference);
+        /*
+         * 4. Persist the webhook event.
+         *
+         * Identical webhook deliveries share
+         * the same event hash.
+         */
+        await db.prepare(`
+            INSERT INTO payment_gateway_webhook_events (
+                provider,
+                event_hash,
+                event_type,
+                provider_reference,
+                status,
+                payload_json,
+                received_at,
+                updated_at
+            )
+            VALUES (
+                'paystack',
+                ?,
+                ?,
+                ?,
+                'received',
+                ?,
+                ?,
+                ?
+            )
+            ON CONFLICT(provider, event_hash)
+            DO NOTHING
+        `).bind(
+            eventHash,
+            eventType,
+            reference || null,
+            rawBody,
+            now,
+            now
+        ).run();
 
-            if (!reference) {
+        /*
+         * 5. Retrieve the persisted event.
+         */
+        storedEvent = await db.prepare(`
+            SELECT *
+            FROM payment_gateway_webhook_events
+            WHERE provider = 'paystack'
+              AND event_hash = ?
+            LIMIT 1
+        `).bind(eventHash).first();
+
+        if (!storedEvent) {
+            throw new Error(
+                "Unable to retrieve stored webhook event."
+            );
+        }
+
+        /*
+         * 6. Acknowledge previously processed events.
+         */
+        if (storedEvent.status === "processed") {
+            return new Response(
+                "OK",
+                { status: 200 }
+            );
+        }
+
+        /*
+         * 7. Process successful charge events.
+         */
+        if (eventType === "charge.success") {
+            if (
+                !reference ||
+                !/^[A-Za-z0-9.=:-]+$/.test(reference)
+            ) {
                 throw new Error(
-                    "Paystack charge.success event has no reference."
+                    "Webhook contains an invalid transaction reference."
                 );
             }
 
+            /*
+             * Confirm that the transaction belongs
+             * to this Luxsome database.
+             */
+            const attempt = await db.prepare(`
+                SELECT
+                    id,
+                    invoice_id,
+                    status,
+                    invoice_payment_id
+                FROM payment_gateway_transactions
+                WHERE provider = 'paystack'
+                  AND provider_reference = ?
+                LIMIT 1
+            `).bind(reference).first();
+
+            if (!attempt) {
+                throw new Error(
+                    "Webhook transaction reference is not registered in this environment."
+                );
+            }
+
+            /*
+             * 8. Verify independently with Paystack.
+             *
+             * The webhook event alone is not enough
+             * to authorize financial changes.
+             */
             const verified = await verifyPaystackTransaction(
                 env,
                 reference
             );
 
-            await finalizeSuccessfulPaystackPayment(
-                env,
-                reference,
-                verified
+            const verifiedData = verified?.data || {};
+
+            if (
+                text(verifiedData.reference) !== reference
+            ) {
+                throw new Error(
+                    "Paystack verification reference mismatch."
+                );
+            }
+
+            if (text(verifiedData.status) !== "success") {
+                throw new Error(
+                    "Paystack has not confirmed the transaction as successful."
+                );
+            }
+
+            /*
+             * 9. Finalize the verified payment.
+             *
+             * The financial operations are atomic
+             * and protected against duplicate recording.
+             */
+            const result =
+                await finalizeSuccessfulPaystackPayment(
+                    env,
+                    reference,
+                    verified
+                );
+
+            const paymentRecorded =
+                result?.success === true &&
+                Boolean(result?.paymentId);
+
+            const requiresReview =
+                result?.status === "manual_review" &&
+                result?.requiresReview === true;
+
+            /*
+             * A verified payment requiring review
+             * has been safely persisted.
+             *
+             * It does not require repeated webhook
+             * delivery to trigger the same review.
+             */
+            if (!paymentRecorded && !requiresReview) {
+                throw new Error(
+                    "Verified payment was not recorded or safely flagged for review."
+                );
+            }
+
+        } else {
+            /*
+             * Other event types are retained for
+             * future refund and dispute reconciliation.
+             *
+             * No financial changes are performed.
+             */
+            console.info(
+                "Paystack webhook event acknowledged",
+                {
+                    eventType,
+                    eventHash
+                }
             );
         }
 
-        await env.DB.prepare(`
+        /*
+         * 10. Mark the event as processed.
+         *
+         * Never overwrite the original processing
+         * timestamp on repeated delivery.
+         */
+        const processedAt = new Date().toISOString();
+
+        await db.prepare(`
             UPDATE payment_gateway_webhook_events
-            SET status = 'processed',
-                processed_at = ?,
+            SET
+                status = 'processed',
+                processed_at = COALESCE(
+                    processed_at,
+                    ?
+                ),
                 error_message = NULL,
                 updated_at = ?
             WHERE id = ?
+              AND provider = 'paystack'
+              AND status <> 'processed'
         `).bind(
-            now,
-            now,
+            processedAt,
+            processedAt,
             storedEvent.id
         ).run();
 
-        return new Response("OK", { status: 200 });
+        return new Response(
+            "OK",
+            { status: 200 }
+        );
+
     } catch (error) {
-        console.error("Paystack webhook processing failed", error);
+        /*
+         * 11. Persist processing failure.
+         *
+         * A concurrent failed request must never
+         * overwrite a successfully processed event.
+         */
+        console.error(
+            "Paystack webhook processing failed",
+            error
+        );
 
-        await env.DB.prepare(`
-            UPDATE payment_gateway_webhook_events
-            SET status = 'failed',
-                error_message = ?,
-                updated_at = ?
-            WHERE id = ?
-        `).bind(
-            (
-                error instanceof Error
-                    ? error.message
-                    : String(error)
-            ).slice(0, 2000),
-            new Date().toISOString(),
-            storedEvent.id
-        ).run();
+        if (storedEvent?.id) {
+            try {
+                const failureAt =
+                    new Date().toISOString();
 
+                await db.prepare(`
+                    UPDATE payment_gateway_webhook_events
+                    SET
+                        status = 'failed',
+                        error_message = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                      AND provider = 'paystack'
+                      AND status <> 'processed'
+                `).bind(
+                    (
+                        error instanceof Error
+                            ? error.message
+                            : String(error)
+                    ).slice(0, 2000),
+                    failureAt,
+                    storedEvent.id
+                ).run();
+
+                /*
+                 * Another request may have completed
+                 * processing while this one failed.
+                 */
+                const currentEvent = await db.prepare(`
+                    SELECT status
+                    FROM payment_gateway_webhook_events
+                    WHERE id = ?
+                    LIMIT 1
+                `).bind(storedEvent.id).first();
+
+                if (
+                    currentEvent?.status === "processed"
+                ) {
+                    return new Response(
+                        "OK",
+                        { status: 200 }
+                    );
+                }
+
+            } catch (databaseError) {
+                console.error(
+                    "Unable to persist webhook failure",
+                    databaseError
+                );
+            }
+        }
+
+        /*
+         * Return a non-success response so that
+         * Paystack can retry the webhook delivery.
+         */
         return new Response(
             "Webhook processing failed.",
             { status: 500 }
