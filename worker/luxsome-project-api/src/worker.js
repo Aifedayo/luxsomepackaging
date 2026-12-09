@@ -216,30 +216,47 @@ export default {
         }
     },
 
-    async scheduled(controller, env, ctx) {
-        ctx.waitUntil(
-            expireCompletedClientPortals(env.DB)
-        );
+    
+async scheduled(controller, env, ctx) {
+    ctx.waitUntil(
+        expireCompletedClientPortals(env.DB)
+    );
 
-        ctx.waitUntil(
-            runInventoryLowStockAlertScan(env)
-        );
+    ctx.waitUntil(
+        runInventoryLowStockAlertScan(env)
+    );
 
-        if (
-            text(env.PAYSTACK_RECEIPT_OUTBOX_ENABLED)
-                .toLowerCase() === "true"
-        ) {
-            ctx.waitUntil(
-                processPaystackReceiptOutbox(env)
-                    .catch(error => {
-                        console.error(
-                            "Scheduled Paystack receipt processing failed",
-                            error
-                        );
-                    })
-            );
-        }
+    if (
+        text(env.PAYSTACK_RECEIPT_OUTBOX_ENABLED)
+            .toLowerCase() === "true"
+    ) {
+        ctx.waitUntil(
+            processPaystackReceiptOutbox(env)
+                .catch(error => {
+                    console.error(
+                        "Scheduled Paystack receipt processing failed",
+                        error
+                    );
+                })
+        );
     }
+
+    if (
+        text(env.PAYSTACK_RECONCILIATION_ENABLED)
+            .toLowerCase() === "true"
+    ) {
+        ctx.waitUntil(
+            processPaystackReconciliation(env)
+                .catch(error => {
+                    console.error(
+                        "Scheduled Paystack reconciliation failed",
+                        error
+                    );
+                })
+        );
+    }
+}
+
 };
 
 async function handleAdminRequest(request, env, url) {
@@ -10251,6 +10268,13 @@ function arrayBufferToBase64(buffer) {
    PAYSTACK INVOICE PAYMENTS
 ========================================================== */
 
+const PAYSTACK_RECONCILIATION_CONFIG = {
+    batchSize: 20,
+    minimumAgeMinutes: 5,
+    retryMinutes: 15,
+    investigationAfterHours: 24
+};
+
 function paystackAmountToSubunit(amount) {
     const numeric = Number(amount || 0);
     return Number.isFinite(numeric) && numeric > 0
@@ -10288,7 +10312,8 @@ async function paystackRequest(env, path, options = {}) {
         },
         body: options.body === undefined
             ? undefined
-            : JSON.stringify(options.body)
+            : JSON.stringify(options.body),
+        signal: AbortSignal.timeout(15000)
     });
 
     const payload = await safeJson(response);
@@ -11046,6 +11071,440 @@ async function verifyPaystackTransaction(env, reference) {
         env,
         `/transaction/verify/${encodeURIComponent(safeReference)}`
     );
+}
+
+
+async function getPaystackReconciliationCandidates(db) {
+    const now = Date.now();
+
+    const minimumCreatedAt = new Date(
+        now -
+        PAYSTACK_RECONCILIATION_CONFIG.minimumAgeMinutes *
+        60 * 1000
+    ).toISOString();
+
+    const retryBefore = new Date(
+        now -
+        PAYSTACK_RECONCILIATION_CONFIG.retryMinutes *
+        60 * 1000
+    ).toISOString();
+
+    const result = await db.prepare(`
+        SELECT
+            gateway.*,
+            invoice.invoice_reference,
+            invoice.status AS invoice_status
+        FROM payment_gateway_transactions AS gateway
+        INNER JOIN invoices AS invoice
+            ON invoice.id = gateway.invoice_id
+        WHERE gateway.provider = 'paystack'
+          AND gateway.invoice_payment_id IS NULL
+          AND gateway.status IN (
+              'initializing',
+              'initialized',
+              'pending',
+              'ongoing',
+              'processing',
+              'queued',
+              'failed',
+              'abandoned',
+              'superseded',
+              'reversed'
+          )
+          AND gateway.created_at <= ?
+          AND (
+              gateway.reconciled_at IS NULL
+              OR gateway.reconciled_at <= ?
+          )
+        ORDER BY
+            COALESCE(
+                gateway.reconciled_at,
+                gateway.created_at
+            ) ASC,
+            gateway.id ASC
+        LIMIT ?
+    `).bind(
+        minimumCreatedAt,
+        retryBefore,
+        PAYSTACK_RECONCILIATION_CONFIG.batchSize
+    ).all();
+
+    return result.results || [];
+}
+
+
+async function claimPaystackReconciliationAttempt(
+    db,
+    transactionId
+) {
+    const now = new Date().toISOString();
+
+    const retryBefore = new Date(
+        Date.now() -
+        PAYSTACK_RECONCILIATION_CONFIG.retryMinutes *
+        60 * 1000
+    ).toISOString();
+
+    const result = await db.prepare(`
+        UPDATE payment_gateway_transactions
+        SET
+            reconciliation_attempts =
+                reconciliation_attempts + 1,
+            reconciled_at = ?,
+            updated_at = ?
+        WHERE id = ?
+          AND provider = 'paystack'
+          AND invoice_payment_id IS NULL
+          AND status NOT IN (
+              'success',
+              'manual_review'
+          )
+          AND (
+              reconciled_at IS NULL
+              OR reconciled_at <= ?
+          )
+    `).bind(
+        now,
+        now,
+        transactionId,
+        retryBefore
+    ).run();
+
+    return Number(result.meta?.changes || 0) === 1;
+}
+
+
+async function recordPaystackReconciliationError(
+    db,
+    attempt,
+    error
+) {
+    const now = new Date().toISOString();
+
+    const message = (
+        error instanceof Error
+            ? error.message
+            : String(error)
+    ).slice(0, 1500);
+
+    await db.prepare(`
+        UPDATE payment_gateway_transactions
+        SET
+            gateway_response = ?,
+            updated_at = ?
+        WHERE id = ?
+          AND provider = 'paystack'
+          AND invoice_payment_id IS NULL
+          AND status NOT IN (
+              'success',
+              'manual_review'
+          )
+    `).bind(
+        `Reconciliation: ${message}`,
+        now,
+        attempt.id
+    ).run();
+}
+
+
+async function reconcilePaystackTransaction(
+    env,
+    attempt
+) {
+    const db = env.DB;
+
+    const reference = attempt.provider_reference;
+
+    const claimed =
+        await claimPaystackReconciliationAttempt(
+            db,
+            attempt.id
+        );
+
+    if (!claimed) {
+        return {
+            status: "skipped",
+            reference
+        };
+    }
+
+    try {
+        /*
+         * 1. Independently verify the transaction.
+         */
+        const verified =
+            await verifyPaystackTransaction(
+                env,
+                reference
+            );
+
+        const data = verified?.data || {};
+
+        const providerStatus = text(data.status);
+
+        const providerReference = text(data.reference);
+
+        if (providerReference !== reference) {
+            throw new Error(
+                "Reconciliation reference mismatch."
+            );
+        }
+
+        /*
+         * 2. Recover successful payments.
+         */
+        if (providerStatus === "success") {
+            const result =
+                await finalizeSuccessfulPaystackPayment(
+                    env,
+                    reference,
+                    verified
+                );
+
+            if (
+                result?.success === true &&
+                result?.paymentId
+            ) {
+                return {
+                    status: "success",
+                    reference,
+                    paymentId: result.paymentId
+                };
+            }
+
+            if (result?.status === "manual_review") {
+                return {
+                    status: "manual_review",
+                    reference
+                };
+            }
+
+            throw new Error(
+                "Verified payment could not be finalized."
+            );
+        }
+
+        /*
+         * 3. Validate non-success provider statuses.
+         */
+        const allowedStatuses = [
+            "initialized",
+            "pending",
+            "ongoing",
+            "processing",
+            "queued",
+            "failed",
+            "abandoned",
+            "reversed"
+        ];
+
+        if (!allowedStatuses.includes(providerStatus)) {
+            throw new Error(
+                `Unrecognized Paystack status: ${providerStatus}`
+            );
+        }
+
+        /*
+         * 4. Preserve important historical states.
+         *
+         * Do not overwrite superseded or reversed
+         * transactions with a temporary status.
+         *
+         * An interrupted initialization remains
+         * initializing unless a terminal-looking
+         * provider status has been returned.
+         */
+        const now = new Date().toISOString();
+
+        await db.prepare(`
+            UPDATE payment_gateway_transactions
+            SET
+                status = CASE
+                    WHEN status = 'superseded'
+                        THEN status
+                    WHEN status = 'reversed'
+                        THEN status
+                    WHEN status = 'initializing'
+                        AND ? NOT IN (
+                            'failed',
+                            'abandoned',
+                            'reversed'
+                        )
+                        THEN status
+                    ELSE ?
+                END,
+                provider_transaction_id = COALESCE(
+                    ?,
+                    provider_transaction_id
+                ),
+                gateway_response = ?,
+                provider_payload_json = ?,
+                verified_at = ?,
+                updated_at = ?
+            WHERE id = ?
+              AND provider = 'paystack'
+              AND invoice_payment_id IS NULL
+              AND status NOT IN (
+                  'success',
+                  'manual_review'
+              )
+        `).bind(
+            providerStatus,
+            providerStatus,
+            data.id ? String(data.id) : null,
+            text(
+                data.gateway_response ||
+                data.message
+            ) || null,
+            JSON.stringify(verified),
+            now,
+            now,
+            attempt.id
+        ).run();
+
+        /*
+         * 5. Determine whether the transaction
+         * requires further investigation.
+         */
+        const createdAt = Date.parse(
+            attempt.created_at
+        );
+
+        const investigationThreshold =
+            PAYSTACK_RECONCILIATION_CONFIG
+                .investigationAfterHours *
+            60 * 60 * 1000;
+
+        const requiresInvestigation =
+            providerStatus === "reversed" ||
+            (
+                Number.isFinite(createdAt) &&
+                Date.now() - createdAt >=
+                    investigationThreshold
+            );
+
+        if (requiresInvestigation) {
+            console.warn(
+                "Unresolved Paystack transaction requires investigation",
+                {
+                    reference,
+                    invoiceReference:
+                        attempt.invoice_reference,
+                    providerStatus
+                }
+            );
+        }
+
+        return {
+            status: "unresolved",
+            providerStatus,
+            reference,
+            requiresInvestigation
+        };
+
+    } catch (error) {
+        await recordPaystackReconciliationError(
+            db,
+            attempt,
+            error
+        );
+
+        return {
+            status: "error",
+            reference,
+            error:
+                error instanceof Error
+                    ? error.message
+                    : String(error)
+        };
+    }
+}
+
+
+async function processPaystackReconciliation(env) {
+    const summary = {
+        selected: 0,
+        recovered: 0,
+        unresolved: 0,
+        manualReview: 0,
+        investigation: 0,
+        errors: 0,
+        skipped: 0
+    };
+
+    if (!env.PAYSTACK_SECRET_KEY) {
+        console.warn(
+            "Paystack reconciliation skipped: missing configuration."
+        );
+
+        return summary;
+    }
+
+    const candidates =
+        await getPaystackReconciliationCandidates(
+            env.DB
+        );
+
+    summary.selected = candidates.length;
+
+    for (const attempt of candidates) {
+        try {
+            const result =
+                await reconcilePaystackTransaction(
+                    env,
+                    attempt
+                );
+
+            switch (result.status) {
+                case "success":
+                    summary.recovered += 1;
+                    break;
+
+                case "manual_review":
+                    summary.manualReview += 1;
+                    break;
+
+                case "unresolved":
+                    summary.unresolved += 1;
+
+                    if (result.requiresInvestigation) {
+                        summary.investigation += 1;
+                    }
+
+                    break;
+
+                case "skipped":
+                    summary.skipped += 1;
+                    break;
+
+                case "error":
+                    summary.errors += 1;
+                    break;
+            }
+
+        } catch (error) {
+            summary.errors += 1;
+
+            console.error(
+                "Paystack reconciliation failed",
+                {
+                    reference:
+                        attempt.provider_reference,
+                    error:
+                        error instanceof Error
+                            ? error.message
+                            : String(error)
+                }
+            );
+        }
+    }
+
+    console.info(
+        "Paystack reconciliation completed",
+        summary
+    );
+
+    return summary;
 }
 
 
