@@ -10400,6 +10400,8 @@ async function acquirePaystackCheckoutReservation(
         customerEmail,
         paymentOption,
         expiresAt,
+        expectedGrandTotalSubunit,
+        expectedPaidSubunit,
         metadataJson = null
     }
 ) {
@@ -10459,6 +10461,21 @@ async function acquirePaystackCheckoutReservation(
               'paid'
           )
           AND UPPER(invoice.currency) = ?
+          AND CAST(
+            ROUND(invoice.grand_total * 100)
+            AS INTEGER
+        ) = ?
+        AND COALESCE(
+            (
+                SELECT SUM(
+                    CAST(ROUND(amount * 100) AS INTEGER)
+                )
+                FROM invoice_payments
+                WHERE invoice_id = invoice.id
+            ),
+            0
+        ) = ?
+        AND LOWER(TRIM(invoice.customer_email)) = ?
           AND NOT EXISTS (
               SELECT 1
               FROM payment_gateway_checkout_reservations
@@ -10512,38 +10529,44 @@ async function acquirePaystackCheckoutReservation(
         now,
         invoiceId,
         currency,
+        expectedGrandTotalSubunit,
+        expectedPaidSubunit,
+        customerEmail,
         amountSubunit
     );
 
     /*
      * Reserve the newly created transaction.
      */
-    const createReservation = db.prepare(`
-        INSERT INTO payment_gateway_checkout_reservations (
-            invoice_id,
-            provider,
-            provider_reference,
-            created_at,
-            updated_at
-        )
-        SELECT
-            invoice_id,
-            provider,
-            provider_reference,
-            ?,
-            ?
-        FROM payment_gateway_transactions
-        WHERE invoice_id = ?
-          AND provider = 'paystack'
-          AND provider_reference = ?
-          AND status = 'initializing'
-          AND changes() = 1
-    `).bind(
-        now,
-        now,
-        invoiceId,
-        reference
-    );
+    
+const createReservation = db.prepare(`
+    INSERT INTO payment_gateway_checkout_reservations (
+        invoice_id,
+        provider,
+        provider_reference,
+        created_at,
+        updated_at
+    )
+    SELECT
+        invoice_id,
+        provider,
+        provider_reference,
+        ?,
+        ?
+    FROM payment_gateway_transactions
+    WHERE invoice_id = ?
+      AND provider = 'paystack'
+      AND provider_reference = ?
+      AND status = 'initializing'
+      AND created_at = ?
+`).bind(
+    now,
+    now,
+    invoiceId,
+    reference,
+    now
+);
+
 
     const results = await db.batch([
         createTransaction,
@@ -10753,6 +10776,7 @@ async function initializePaystackInvoicePayment(
     /*
      * 5. Define the existing checkout handler.
      */
+    
     function reuseExistingCheckout(existing) {
         if (!existing) {
             throw new Error(
@@ -10791,6 +10815,25 @@ async function initializePaystackInvoicePayment(
         const matchesOption =
             text(existing.payment_option) === option;
 
+        const matchesEmail =
+            text(existing.customer_email).toLowerCase() ===
+            customerEmail.toLowerCase();
+
+        let validAuthorizationUrl = false;
+
+        try {
+            const checkoutUrl = new URL(
+                existing.authorization_url
+            );
+
+            validAuthorizationUrl =
+                checkoutUrl.protocol === "https:" &&
+                checkoutUrl.hostname === "checkout.paystack.com";
+
+        } catch {
+            validAuthorizationUrl = false;
+        }
+
         if (
             status === "initialized" &&
             !existing.invoice_payment_id &&
@@ -10798,7 +10841,8 @@ async function initializePaystackInvoicePayment(
             matchesAmount &&
             matchesCurrency &&
             matchesOption &&
-            existing.authorization_url
+            matchesEmail &&
+            validAuthorizationUrl
         ) {
             return {
                 id: Number(existing.id),
@@ -10815,6 +10859,7 @@ async function initializePaystackInvoicePayment(
             "An existing payment checkout must be resolved before another checkout can be created."
         );
     }
+
 
     /*
      * 6. Check for an existing reservation.
@@ -10901,7 +10946,9 @@ async function initializePaystackInvoicePayment(
                 customerEmail,
                 paymentOption: option,
                 expiresAt,
-                metadataJson: JSON.stringify(metadata)
+                metadataJson: JSON.stringify(metadata),
+                expectedGrandTotalSubunit: grandTotalSubunit,
+                expectedPaidSubunit: amountPaidSubunit,
             }
         );
 
