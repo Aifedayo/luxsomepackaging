@@ -9391,7 +9391,7 @@ async function sendAutomaticPaymentReceipt(
             Authorization: `Bearer ${env.RESEND_API_KEY}`,
             "Content-Type": "application/json",
             "Idempotency-Key":
-                `luxsome-${text(env.ENVIRONMENT) || "unknown"}-receipt-${payment.receipt_token}`
+    `luxsome-${text(env.ENVIRONMENT) || "unknown"}-receipt-${payment.id}-${payment.receipt_reference}`
         },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(30000)
@@ -12075,7 +12075,27 @@ async function finalizeSuccessfulPaystackPayment(
             FROM payment_gateway_transactions
             WHERE id = ?
         `).bind(attempt.id).first();
+        
+        if (
+    providerStatus === "reversed" &&
+    current?.invoice_payment_id
+) {
+    console.error(
+        "Previously recorded Paystack payment has been reversed",
+        {
+            reference,
+            invoicePaymentId: current.invoice_payment_id
+        }
+    );
 
+    return {
+        alreadyProcessed: true,
+        success: false,
+        status: "manual_review",
+        requiresReview: true,
+        invoiceReference: attempt.invoice_reference
+    };
+}
         if (current?.invoice_payment_id) {
             return {
                 alreadyProcessed: true,
