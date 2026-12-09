@@ -9903,6 +9903,242 @@ async function paystackRequest(env, path, options = {}) {
     return payload;
 }
 
+
+async function getPaystackCheckoutReservation(
+    db,
+    invoiceId
+) {
+    return await db.prepare(`
+        SELECT
+            gateway.*,
+            reservation.created_at
+                AS reservation_created_at,
+            reservation.updated_at
+                AS reservation_updated_at
+        FROM payment_gateway_checkout_reservations
+            AS reservation
+        INNER JOIN payment_gateway_transactions
+            AS gateway
+            ON gateway.provider = reservation.provider
+           AND gateway.provider_reference =
+               reservation.provider_reference
+           AND gateway.invoice_id = reservation.invoice_id
+        WHERE reservation.invoice_id = ?
+          AND reservation.provider = 'paystack'
+        LIMIT 1
+    `).bind(invoiceId).first();
+}
+
+
+async function acquirePaystackCheckoutReservation(
+    db,
+    {
+        invoiceId,
+        reference,
+        amountSubunit,
+        currency,
+        customerEmail,
+        paymentOption,
+        expiresAt,
+        metadataJson = null
+    }
+) {
+    const now = new Date().toISOString();
+
+    if (
+        !Number.isSafeInteger(amountSubunit) ||
+        amountSubunit <= 0
+    ) {
+        throw new Error("Invalid checkout amount.");
+    }
+
+    if (!["deposit", "full"].includes(paymentOption)) {
+        throw new Error("Invalid payment option.");
+    }
+
+    /*
+     * Create a gateway transaction only when
+     * no reservation currently exists.
+     */
+    const createTransaction = db.prepare(`
+        INSERT INTO payment_gateway_transactions (
+            invoice_id,
+            provider,
+            provider_reference,
+            status,
+            amount,
+            amount_subunit,
+            currency,
+            customer_email,
+            payment_option,
+            expires_at,
+            metadata_json,
+            created_at,
+            updated_at
+        )
+        SELECT
+            invoice.id,
+            'paystack',
+            ?,
+            'initializing',
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?
+        FROM invoices AS invoice
+        WHERE invoice.id = ?
+          AND invoice.status NOT IN (
+              'draft',
+              'cancelled',
+              'void',
+              'paid'
+          )
+          AND UPPER(invoice.currency) = ?
+          AND NOT EXISTS (
+              SELECT 1
+              FROM payment_gateway_checkout_reservations
+              WHERE invoice_id = invoice.id
+                AND provider = 'paystack'
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM payment_gateway_transactions
+              WHERE invoice_id = invoice.id
+                AND provider = 'paystack'
+                AND status IN (
+                    'initializing',
+                    'initialized',
+                    'pending',
+                    'ongoing',
+                    'processing',
+                    'queued',
+                    'manual_review'
+                )
+          )
+          AND (
+              CAST(
+                  ROUND(invoice.grand_total * 100)
+                  AS INTEGER
+              ) -
+              COALESCE(
+                  (
+                      SELECT SUM(
+                          CAST(
+                              ROUND(amount * 100)
+                              AS INTEGER
+                          )
+                      )
+                      FROM invoice_payments
+                      WHERE invoice_id = invoice.id
+                  ),
+                  0
+              )
+          ) >= ?
+    `).bind(
+        reference,
+        amountSubunit / 100,
+        amountSubunit,
+        currency,
+        customerEmail,
+        paymentOption,
+        expiresAt,
+        metadataJson,
+        now,
+        now,
+        invoiceId,
+        currency,
+        amountSubunit
+    );
+
+    /*
+     * Reserve the newly created transaction.
+     */
+    const createReservation = db.prepare(`
+        INSERT INTO payment_gateway_checkout_reservations (
+            invoice_id,
+            provider,
+            provider_reference,
+            created_at,
+            updated_at
+        )
+        SELECT
+            invoice_id,
+            provider,
+            provider_reference,
+            ?,
+            ?
+        FROM payment_gateway_transactions
+        WHERE invoice_id = ?
+          AND provider = 'paystack'
+          AND provider_reference = ?
+          AND status = 'initializing'
+          AND changes() = 1
+    `).bind(
+        now,
+        now,
+        invoiceId,
+        reference
+    );
+
+    const results = await db.batch([
+        createTransaction,
+        createReservation
+    ]);
+
+    const acquired =
+        Number(results[0]?.meta?.changes || 0) === 1 &&
+        Number(results[1]?.meta?.changes || 0) === 1;
+
+    const reservation =
+        await getPaystackCheckoutReservation(
+            db,
+            invoiceId
+        );
+
+    return {
+        acquired:
+            acquired &&
+            reservation?.provider_reference === reference,
+        reservation
+    };
+}
+
+
+async function releasePaystackCheckoutReservation(
+    db,
+    invoiceId,
+    reference
+) {
+    const result = await db.prepare(`
+        DELETE FROM payment_gateway_checkout_reservations
+        WHERE invoice_id = ?
+          AND provider = 'paystack'
+          AND provider_reference = ?
+          AND EXISTS (
+              SELECT 1
+              FROM payment_gateway_transactions AS gateway
+              WHERE gateway.invoice_id = ?
+                AND gateway.provider = 'paystack'
+                AND gateway.provider_reference = ?
+                AND gateway.status = 'success'
+                AND gateway.invoice_payment_id IS NOT NULL
+          )
+    `).bind(
+        invoiceId,
+        reference,
+        invoiceId,
+        reference
+    ).run();
+
+    return Number(result.meta?.changes || 0) === 1;
+}
+
+
 async function initializePaystackInvoicePayment(
     env,
     invoice,
