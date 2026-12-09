@@ -8595,14 +8595,20 @@ async function handleAdminInvoicePaymentCreate(
     );
 }
 
+
 async function handleAdminInvoicePaymentDelete(
     request,
     env,
     invoiceReference,
     paymentId
 ) {
+    const db = env.DB;
+
+    /*
+     * 1. Retrieve the invoice.
+     */
     const invoice = await getInvoiceByReference(
-        env.DB,
+        db,
         invoiceReference
     );
 
@@ -8618,12 +8624,26 @@ async function handleAdminInvoicePaymentDelete(
         );
     }
 
-    const payment = await env.DB.prepare(`
-        SELECT *
-        FROM invoice_payments
-        WHERE id = ? AND invoice_id = ?
+    /*
+     * 2. Retrieve the payment and check whether
+     * it is linked to a payment gateway.
+     */
+    const payment = await db.prepare(`
+        SELECT
+            payment.*,
+            EXISTS (
+                SELECT 1
+                FROM payment_gateway_transactions AS gateway
+                WHERE gateway.invoice_payment_id = payment.id
+            ) AS has_gateway_transaction
+        FROM invoice_payments AS payment
+        WHERE payment.id = ?
+          AND payment.invoice_id = ?
         LIMIT 1
-    `).bind(paymentId, invoice.id).first();
+    `).bind(
+        paymentId,
+        invoice.id
+    ).first();
 
     if (!payment) {
         return jsonResponse(
@@ -8637,34 +8657,218 @@ async function handleAdminInvoicePaymentDelete(
         );
     }
 
+    /*
+     * 3. Protect gateway-backed payments.
+     */
+    const isGatewayPayment =
+        Boolean(text(payment.provider)) ||
+        Boolean(text(payment.provider_reference)) ||
+        Boolean(text(payment.provider_transaction_id)) ||
+        text(payment.recorded_by).toLowerCase() === "paystack" ||
+        Number(payment.has_gateway_transaction) === 1;
+
+    if (isGatewayPayment) {
+        return jsonResponse(
+            {
+                success: false,
+                code: "GATEWAY_PAYMENT_DELETE_FORBIDDEN",
+                message:
+                    "Verified payment gateway transactions cannot be deleted. Use the appropriate refund or reconciliation process."
+            },
+            409,
+            request,
+            env
+        );
+    }
+
+    /*
+     * 4. Protect receipts already issued to customers.
+     */
+    if (
+        text(payment.receipt_sent_at) ||
+        Number(payment.receipt_send_count || 0) > 0
+    ) {
+        return jsonResponse(
+            {
+                success: false,
+                code: "ISSUED_RECEIPT_DELETE_FORBIDDEN",
+                message:
+                    "This payment has an issued receipt and cannot be deleted directly. It requires an administrative correction."
+            },
+            409,
+            request,
+            env
+        );
+    }
+
     const now = new Date().toISOString();
 
-    await env.DB.prepare(`
+    /*
+     * 5. Delete only an eligible manual payment.
+     *
+     * Repeat the protection checks inside the
+     * database write to avoid race conditions.
+     */
+    const deletePayment = db.prepare(`
         DELETE FROM invoice_payments
-        WHERE id = ? AND invoice_id = ?
-    `).bind(paymentId, invoice.id).run();
-
-    await recalculateInvoicePaymentTotals(
-        env.DB,
-        invoice.id,
-        now
+        WHERE id = ?
+          AND invoice_id = ?
+          AND COALESCE(TRIM(provider), '') = ''
+          AND COALESCE(TRIM(provider_reference), '') = ''
+          AND COALESCE(TRIM(provider_transaction_id), '') = ''
+          AND LOWER(
+              COALESCE(TRIM(recorded_by), '')
+          ) <> 'paystack'
+          AND COALESCE(TRIM(receipt_sent_at), '') = ''
+          AND COALESCE(receipt_send_count, 0) = 0
+          AND NOT EXISTS (
+              SELECT 1
+              FROM payment_gateway_transactions AS gateway
+              WHERE gateway.invoice_payment_id =
+                  invoice_payments.id
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM payment_gateway_receipt_outbox AS outbox
+              WHERE outbox.invoice_payment_id =
+                  invoice_payments.id
+          )
+    `).bind(
+        paymentId,
+        invoice.id
     );
 
-    await recordInvoiceActivity(env.DB, {
-        invoiceId: invoice.id,
-        activityType: "payment_deleted",
-        title: "Payment removed",
-        details:
-            `${payment.receipt_reference} for ` +
-            `${formatInvoiceMoney(payment.amount, invoice.currency)} was removed.`,
-        actor: "admin",
-        createdAt: now
-    });
+    /*
+     * 6. Recalculate the invoice only when the
+     * preceding DELETE removed a payment.
+     */
+    const updateInvoice = db.prepare(`
+        WITH totals AS (
+            SELECT
+                COALESCE(
+                    SUM(
+                        CAST(
+                            ROUND(amount * 100)
+                            AS INTEGER
+                        )
+                    ),
+                    0
+                ) AS paid_subunit
+            FROM invoice_payments
+            WHERE invoice_id = ?
+        )
+        UPDATE invoices
+        SET
+            amount_paid = (
+                SELECT paid_subunit / 100.0
+                FROM totals
+            ),
 
+            balance_due = MAX(
+                0,
+                CAST(
+                    ROUND(grand_total * 100)
+                    AS INTEGER
+                ) -
+                (SELECT paid_subunit FROM totals)
+            ) / 100.0,
+
+            status = CASE
+                WHEN status IN ('cancelled', 'void')
+                    THEN status
+
+                WHEN grand_total > 0
+                    AND (SELECT paid_subunit FROM totals)
+                        >= CAST(
+                            ROUND(grand_total * 100)
+                            AS INTEGER
+                        )
+                    THEN 'paid'
+
+                WHEN (SELECT paid_subunit FROM totals) > 0
+                    THEN 'partially_paid'
+
+                WHEN status = 'draft'
+                    THEN 'draft'
+
+                WHEN due_date IS NOT NULL
+                    AND datetime(
+                        due_date || 'T23:59:59Z'
+                    ) < datetime(?)
+                    THEN 'overdue'
+
+                ELSE 'sent'
+            END,
+
+            payment_confirmation_status = NULL,
+            updated_at = ?
+
+        WHERE id = ?
+          AND changes() = 1
+    `).bind(
+        invoice.id,
+        now,
+        now,
+        invoice.id
+    );
+
+    /*
+     * 7. Execute deletion and recalculation atomically.
+     */
+    const results = await db.batch([
+        deletePayment,
+        updateInvoice
+    ]);
+
+    const paymentDeleted =
+        Number(results[0]?.meta?.changes || 0) === 1;
+
+    if (!paymentDeleted) {
+        return jsonResponse(
+            {
+                success: false,
+                code: "PAYMENT_DELETE_CONFLICT",
+                message:
+                    "This payment no longer exists or is protected from deletion. Refresh the invoice and try again."
+            },
+            409,
+            request,
+            env
+        );
+    }
+
+    /*
+     * 8. Record the administrative activity.
+     */
+    try {
+        await recordInvoiceActivity(db, {
+            invoiceId: invoice.id,
+            activityType: "payment_deleted",
+            title: "Payment removed",
+            details:
+                `${payment.receipt_reference} for ` +
+                `${formatInvoiceMoney(
+                    payment.amount,
+                    invoice.currency
+                )} was removed.`,
+            actor: "admin",
+            createdAt: now
+        });
+    } catch (activityError) {
+        console.error(
+            "Payment deletion activity logging failed",
+            activityError
+        );
+    }
+
+    /*
+     * 9. Preserve the existing API response.
+     */
     return jsonResponse(
         {
             success: true,
-            message: "Payment removed and invoice balance recalculated."
+            message:
+                "Payment removed and invoice balance recalculated."
         },
         200,
         request,
