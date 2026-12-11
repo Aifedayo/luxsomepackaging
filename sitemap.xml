@@ -12,4 +12,7 @@
         <loc>https://www.luxsomepackaging.com/sitemap-blog.xml</loc>
         <lastmod>2026-08-05</lastmod>
     </sitemap>
+    <sitemap>
+        <loc>https://www.luxsomepackaging.com/sitemap-store.xml</loc>
+    </sitemap>
 </sitemapindex>
