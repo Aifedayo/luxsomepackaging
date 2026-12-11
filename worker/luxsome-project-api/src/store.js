@@ -317,9 +317,15 @@ function validateProduct(data) {
     const colour_group = clean(data.colour_group);
     const styles = Array.isArray(data.styles) ? [...new Set(data.styles.map(clean))] : [];
     if ((colour_group && !COLOUR_GROUPS.includes(colour_group)) || styles.some(x => !BOX_STYLES.includes(x))) throw new StoreError("Invalid colour group or style.");
+    const family = clean(data.specifications?.family);
+    const handle = clean(data.specifications?.handle);
+    const retailFinish = clean(data.specifications?.retail_finish);
+    if (family && !/^[a-zA-Z0-9_-]{1,80}$/.test(family)) throw new StoreError("Invalid product family code.");
+    if (handle && (category !== "gift_bags" || !["twisted_rope", "grosgrain"].includes(handle))) throw new StoreError("Invalid handle style.");
+    if (retailFinish && (!["gift_boxes", "gift_bags"].includes(category) || !["plain", "blind_embossed", "blind_debossed"].includes(retailFinish))) throw new StoreError("Invalid retail finish.");
     return {
         colour_group, styles,
-        specifications: Object.fromEntries(["board", "paper", "finish", "closure", "construction", "packing", "branding"].map(k => [k, clean(data.specifications?.[k]).slice(0, 1000)])),
+        specifications: Object.fromEntries(["board", "paper", "finish", "closure", "construction", "packing", "branding", "family", "handle", "retail_finish"].map(k => [k, clean(data.specifications?.[k]).slice(0, 1000)])),
         name,
         slug,
         category,
