@@ -1,1 +1,22 @@
 .store-admin{margin:0;background:#f8f4ef;color:#292723;font:15px/1.5 Montserrat,Arial,sans-serif}.store-admin *{box-sizing:border-box}.sa-shell{max-width:1320px;margin:auto;padding:32px 24px}.sa-header,.sa-toolbar,.sa-tabs{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.sa-header h1{font-size:36px;margin:0 0 20px}.sa-header p{font-size:11px;letter-spacing:.15em;margin:20px 0 0}.store-admin a{color:inherit}.store-admin button{cursor:pointer;border:1px solid #292723;background:#292723;color:white;padding:10px 16px;border-radius:4px;font:inherit}.store-admin button:disabled{opacity:.5;cursor:wait}.sa-tabs{justify-content:flex-start;border-bottom:1px solid #d9d2ca;padding-bottom:12px}.sa-tabs button[aria-pressed=false]{background:transparent;color:#292723}.store-admin input:not([type=checkbox]),.store-admin select,.store-admin textarea{width:100%;min-width:0;padding:10px;border:1px solid #c9c2ba;background:white;color:#292723;border-radius:4px;font:inherit}.sa-toolbar input{max-width:360px}.sa-toolbar select{max-width:200px}.sa-card{background:white;border:1px solid #ded8d0;border-radius:6px;margin:12px 0;padding:18px}.sa-card h3{margin:0 0 8px}.sa-card p{margin:5px 0;overflow-wrap:anywhere}.sa-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.store-admin label{display:block;margin:8px 0}.store-admin dialog{width:min(760px,95vw);max-height:90vh;border:1px solid #ccc;padding:24px;border-radius:8px;color:inherit;background:#f8f4ef;overflow:auto}.store-admin dialog::backdrop{background:#0008}.sa-previews{display:flex;gap:8px;flex-wrap:wrap}.sa-previews img{width:80px;height:100px;object-fit:cover}.sa-variant{border:1px solid #ccc;padding:12px;margin:12px 0}.sa-variant legend{font-weight:bold}.sa-muted{color:#625d55}.sa-error{color:#a02020}.sa-order-items{padding-left:20px}.store-admin [hidden]{display:none!important}.environment-badge{position:fixed;bottom:8px;right:8px;background:#292723;color:white;padding:5px 10px;font-size:11px;z-index:10}@media(max-width:600px){.sa-shell{padding:16px}.sa-fields{grid-template-columns:1fr}.sa-header h1{font-size:28px}}
+
+
+/* CRM layout integration */
+
+.store-admin .crm-main {
+    min-width: 0;
+    width: 100%;
+}
+
+.store-admin .sa-shell {
+    width: 100%;
+    max-width: 1500px;
+    margin-inline: auto;
+    padding: 28px;
+}
+
+@media (max-width: 1050px) {
+    .store-admin .sa-shell {
+        padding: 20px;
+    }
+}
