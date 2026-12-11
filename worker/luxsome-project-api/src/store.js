@@ -83,10 +83,13 @@ function parseImages(value) {
 }
 
 function normalizeProduct(product, variants, admin = false) {
-    const { images_json, styles_json, ...data } = product;
+    const { images_json, styles_json, specifications_json, ...data } = product;
+    let specifications = {};
+    try { specifications = JSON.parse(specifications_json || "{}"); } catch {}
 
     return {
         ...data,
+        specifications,
         images: parseImages(images_json),
         styles: parseImages(styles_json),
         variants: variants.map(variant => {
@@ -269,6 +272,7 @@ function validateProduct(data) {
         }
 
         return {
+            internal_dimensions: variant.internal_dimensions == null ? null : clean(variant.internal_dimensions).slice(0, 100),
             sku,
             size_label: size,
             width_cm: ["accessories", "samples"].includes(category) ? positiveDimension(variant.width_cm) : dimensions[0],
@@ -315,6 +319,7 @@ function validateProduct(data) {
     if ((colour_group && !COLOUR_GROUPS.includes(colour_group)) || styles.some(x => !BOX_STYLES.includes(x))) throw new StoreError("Invalid colour group or style.");
     return {
         colour_group, styles,
+        specifications: Object.fromEntries(["board", "paper", "finish", "closure", "construction", "packing", "branding"].map(k => [k, clean(data.specifications?.[k]).slice(0, 1000)])),
         name,
         slug,
         category,
@@ -418,6 +423,8 @@ async function saveProduct(db, data) {
 
     statements.push(db.prepare(`UPDATE store_products SET colour_group = ?, styles_json = ? WHERE slug = ?`).bind(product.colour_group, JSON.stringify(product.styles), product.slug));
 
+    if (data.specifications !== undefined) statements.push(db.prepare(`UPDATE store_products SET specifications_json = ? WHERE slug = ?`).bind(JSON.stringify(product.specifications), product.slug));
+
     // Retain existing variant records for historical orders.
     // Variants omitted from the save request become inactive.
 
@@ -482,6 +489,7 @@ async function saveProduct(db, data) {
             now,
             variant.expected_stock_quantity
         ));
+        if (variant.internal_dimensions !== null) statements.push(db.prepare(`UPDATE store_product_variants SET internal_dimensions = ? WHERE product_id = (SELECT id FROM store_products WHERE slug = ?) AND size_label = ?`).bind(variant.internal_dimensions, product.slug, variant.size_label));
     }
 
     try {
