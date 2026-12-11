@@ -12,6 +12,8 @@ const ARTWORK_PATH = "/artwork";
 const ARTWORK_SESSION_PATH = "/artwork/session";
 const ARTWORK_UPLOAD_PREFIX = "/artwork/upload/incoming/";
 
+import { handleStoreRequest, verifyStorePayment, processStoreMaintenance } from "./store.js";
+
 export default {
     async fetch(request, env) {
         try {
@@ -19,6 +21,23 @@ export default {
 
             if (request.method === "OPTIONS") {
                 return handlePreflight(request, env);
+            }
+
+            if (
+                url.pathname.startsWith("/public/store/") ||
+                url.pathname.startsWith("/admin/store/")
+            ) {
+                return await handleStoreRequest(
+                    request,
+                    env,
+                    url,
+                    {
+                        jsonResponse,
+                        isAdminAuthorised,
+                        isAllowedOrigin,
+                        paystackRequest
+                    }
+                );
             }
 
             if (request.method === "GET" && url.pathname === HEALTH_PATH) {
@@ -230,6 +249,7 @@ async scheduled(controller, env, ctx) {
     }
 
     if (controller.cron === "*/5 * * * *") {
+        ctx.waitUntil(processStoreMaintenance(env, paystackRequest).catch(error => console.error("Store maintenance failed", error)));
         if (
             text(env.PAYSTACK_RECEIPT_OUTBOX_ENABLED)
                 .toLowerCase() === "true"
@@ -12990,6 +13010,15 @@ async function handlePaystackWebhook(request, env) {
 
     const eventType = text(event.event);
     const reference = text(event?.data?.reference);
+    if (reference.startsWith("LXS-STORE-")) {
+        try {
+            if (eventType === "charge.success") await verifyStorePayment(env, reference, paystackRequest);
+            return new Response("OK", {status: 200});
+        } catch (error) {
+            console.error("Store webhook failed", reference, error);
+            return new Response("Retry", {status: 500});
+        }
+    }
     const eventHash = await sha256Hex(rawBody);
     const now = new Date().toISOString();
 
