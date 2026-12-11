@@ -1,21 +1,370 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta name="referrer" content="no-referrer">
-    <title>Gift packaging | Luxsome Packaging</title>
-    <meta name="description" content="Discover ready-to-buy gift boxes and paper bags by Luxsome Packaging.">
-    <meta name="robots" content="index,follow">
-    <link rel="stylesheet" href="/css/store.css">
-    <script defer src="/js/environment.js"></script>
-    <script defer src="/js/storefront.js"></script>
-  </head>
-  <body data-page="catalogue">
-    <header><a class="brand" href="/">LUXSOME <small>PACKAGING</small></a>
-      <nav><a href="/store/">Store</a><a href="/shop/">Custom packaging</a><a href="/store/cart/">Bag <span id="count">0</span></a></nav>
-    </header>
-    <main id="app" aria-live="polite">Loading…</main>
-    <footer>Luxsome Packaging · <a href="/">Back to main website</a></footer>
-  </body>
-</html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Gift packaging | Luxsome Packaging</title><meta name="description" content="Discover ready-to-buy gift boxes and paper bags by Luxsome Packaging."><meta name="robots" content="index,follow"><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600&family=Montserrat:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/css/base.css">
+<link rel="stylesheet" href="/css/store.css"><script defer src="/js/environment.js"></script><script defer src="/js/main.js"></script><script defer src="/js/storefront.js"></script></head><body data-page="catalogue"><header class="site-header">
+        <div class="container header-inner">
+
+            <a
+                href="/"
+                class="logo-link"
+                aria-label="Luxsome homepage"
+            >
+                <img
+                    src="/assets/images/luxsome-logo.png"
+                    alt="Luxsome Packaging"
+                    class="logo-image"
+                >
+            </a>
+
+            <button
+                type="button"
+                class="mobile-menu-button"
+                id="mobileMenuButton"
+                aria-label="Open navigation menu"
+                aria-controls="siteNavigation"
+                aria-expanded="false"
+            >
+                <span></span>
+                <span></span>
+                <span></span>
+            </button>
+
+            <nav
+                class="site-navigation"
+                id="siteNavigation"
+                aria-label="Main navigation"
+            >
+                <a
+                href="/shop/"
+                class="nav-shop-link"
+              >
+                  Shop Packaging
+              </a>
+                <a href="/store/" aria-current="page">Gift Shop</a>
+                <a
+                    href="/gallery/"
+                    
+                >
+                    Gallery
+                </a>
+                <a
+                    href="/our-story/"
+                >
+                    Our Story
+                </a>
+
+                <a href="/pricing/">
+                    Pricing
+                </a>
+
+                <a href="/contact/">
+                    Contact Us
+                </a>
+                
+                <a
+                    href="/packaging-builder/"
+                    class="header-contact-button"
+                >
+                    Guide Me
+                </a>
+            </nav>
+            <a class="store-bag" href="/store/cart/" aria-label="Shopping bag"><i class="fa-solid fa-bag-shopping" aria-hidden="true"></i> <span id="count">0</span></a>
+        </div>
+    </header><main id="app" aria-live="polite">Loading…</main><footer class="site-footer">
+
+        <div class="container">
+
+            <!-- Footer columns -->
+            <div class="footer-grid ">
+
+                <!-- Brand column -->
+                <div class="footer-brand  ">
+
+                    <a
+                        href="/"
+                        class="footer-logo"
+                        aria-label="Luxsome Packaging homepage"
+                    >
+                        <img
+                            src="/assets/images/luxsome-logo-white.png"
+                            alt="Luxsome Packaging"
+                            class="logo-image"
+                            loading="lazy"
+                            decoding="async"
+                        >
+                    </a>
+
+                    <p class="footer-description">
+                        Custom packaging boxes and complete luxury packaging
+                        systems for fashion and lifestyle brands in Lagos and
+                        across Nigeria.
+                    </p>
+
+                    <div class="footer-socials">
+
+                        <a
+                            href="https://www.instagram.com/luxsomepackaging"
+                            aria-label="Luxsome Packaging on Instagram"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            <i
+                                class="fa-brands fa-instagram"
+                                aria-hidden="true"
+                            ></i>
+                        </a>
+
+                        <a
+                            href="https://wa.me/2349068804133"
+                            aria-label="Contact Luxsome Packaging on WhatsApp"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            <i
+                                class="fa-brands fa-whatsapp"
+                                aria-hidden="true"
+                            ></i>
+                        </a>
+
+                        <a
+                            href="https://x.com/luxsomepackng"
+                            aria-label="Luxsome Packaging on X"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            <i
+                                class="fa-brands fa-x-twitter"
+                                aria-hidden="true"
+                            ></i>
+                        </a>
+
+                        <a
+                            href="https://www.pinterest.com/luxsomepackaging"
+                            aria-label="Luxsome Packaging on Pinterest"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            <i
+                                class="fa-brands fa-pinterest-p"
+                                aria-hidden="true"
+                            ></i>
+                        </a>
+
+                    </div>
+
+                </div>
+
+                <!-- Explore column -->
+                <div class="footer-column  ">
+
+                    <h2>
+                        Explore
+                    </h2>
+
+                    <div class="footer-links">
+
+                        <a href="/">
+                            Home
+                        </a>
+
+                        <a href="/shop/">
+                            Shop
+                        </a>
+
+                        <a href="/store/">Gift Shop</a>
+                        <a href="/pricing/">
+                            Pricing
+                        </a>
+
+                        <a href="/gallery/">
+                            Gallery
+                        </a>
+
+                        <a href="/blog/">
+                            Journal
+                        </a>
+
+                        <a
+                            href="https://www.google.com/preferences/source?q=https%3A%2F%2Fwww.luxsomepackaging.com"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="footer-preferred-source"
+                            aria-label="Add Luxsome Packaging as a preferred source on Google"
+                        >
+                            <i
+                                class="fa-brands fa-google"
+                                aria-hidden="true"
+                            ></i>
+
+                            <span>
+                                Add us as a Preferred Source
+                            </span>
+                        </a>
+
+                        <a href="/our-story/">
+                            Our Story
+                        </a>
+
+                        <a href="/contact/">
+                            Contact Us
+                        </a>
+
+                        <a
+                            href="/assets/pdf/product-catalogue.pdf"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            Product Guide
+                        </a>
+
+                    </div>
+
+                </div>
+
+                <!-- Information column -->
+                <div class="footer-column  ">
+
+                    <h2>
+                        Information
+                    </h2>
+
+                    <div class="footer-links">
+
+                        <a href="/faq/">
+                            Frequently Asked Questions
+                        </a>
+
+                        <a href="/shipping-production/">
+                            Shipping &amp; Production
+                        </a>
+
+                        <a href="/refund-returns/">
+                            Refund &amp; Returns
+                        </a>
+
+                        <a href="/privacy/">
+                            Privacy Policy
+                        </a>
+
+                        <a href="/terms/">
+                            Terms &amp; Conditions
+                        </a>
+
+                    </div>
+
+                </div>
+
+                <!-- Contact column -->
+                <div class="footer-column  ">
+
+                    <h2>
+                        Contact
+                    </h2>
+
+                    <div class="footer-links">
+
+                        <a
+                            href="https://wa.me/2349068804133"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            WhatsApp
+                        </a>
+
+                        <a href="mailto:hello@luxsomepackaging.com">
+                            hello@luxsomepackaging.com
+                        </a>
+
+                        <a href="/packaging-builder/">
+                            Guide Me
+                        </a>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+            <!-- Footer bottom -->
+            <div class="footer-bottom">
+
+                <span>
+                    &copy;
+                    <span id="currentYear"></span>
+                    Luxsome Packaging. All rights reserved.
+                </span>
+
+                <div class="footer-bottom-links">
+
+                    <a href="/privacy/">
+                        Privacy
+                    </a>
+
+                    <a href="/terms/">
+                        Terms
+                    </a>
+
+                </div>
+
+                <span>
+                    Packaging created to be remembered.
+                </span>
+
+            </div>
+
+        </div>
+
+    </footer>    <!-- WhatsApp Contact Button -->
+    <div
+        class="whatsapp-contact"
+        id="whatsappContact"
+        data-phone="2349068804133"
+        >
+        <div
+            class="whatsapp-contact__message"
+            id="whatsappMessage"
+            aria-hidden="true"
+        >
+            <button
+                class="whatsapp-contact__close"
+                id="whatsappMessageClose"
+                type="button"
+                aria-label="Close WhatsApp message"
+            >
+                &times;
+            </button>
+
+            <p class="whatsapp-contact__message-title">
+                Need help choosing the right fashion packaging system?
+            </p>
+
+            <span class="whatsapp-contact__message-text">
+                Chat with us on WhatsApp.
+            </span>
+        </div>
+
+        <a
+            class="whatsapp-contact__button"
+            id="whatsappButton"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Chat with Luxsome Packaging on WhatsApp"
+        >
+            <svg
+                aria-hidden="true"
+                viewBox="0 0 32 32"
+                xmlns="http://www.w3.org/2000/svg"
+            >
+                <path
+                    fill="currentColor"
+                    d="M16.04 3C8.86 3 3.02 8.77 3.02 15.86c0 2.52.75 4.98 2.16 7.07L3 29l6.3-2.03a13.1 13.1 0 0 0 6.74 1.84h.01c7.18 0 13.02-5.77 13.02-12.86C29.07 8.77 23.23 3 16.04 3Zm0 23.63h-.01a10.9 10.9 0 0 1-5.56-1.5l-.4-.23-3.74 1.2 1.23-3.62-.26-.41a10.56 10.56 0 0 1-1.67-5.68c0-5.87 4.85-10.65 10.82-10.65 5.96 0 10.81 4.78 10.81 10.65 0 5.87-4.85 10.64-10.82 10.64Zm5.93-7.97c-.32-.16-1.92-.94-2.22-1.05-.3-.11-.52-.16-.74.16-.21.32-.84 1.05-1.03 1.26-.19.21-.38.24-.7.08-.33-.16-1.38-.5-2.62-1.59-.97-.85-1.62-1.9-1.81-2.22-.19-.32-.02-.5.14-.66.15-.14.33-.37.49-.55.16-.18.22-.32.33-.53.11-.21.05-.4-.03-.56-.08-.16-.73-1.74-1-2.38-.26-.63-.53-.54-.73-.55h-.62c-.22 0-.57.08-.87.4-.3.32-1.14 1.1-1.14 2.69 0 1.58 1.17 3.11 1.33 3.32.16.21 2.3 3.47 5.57 4.87.78.33 1.39.53 1.86.68.78.24 1.49.21 2.05.13.63-.09 1.92-.78 2.19-1.53.27-.75.27-1.4.19-1.53-.08-.14-.3-.21-.62-.37Z"
+                />
+            </svg>
+
+            <span class="whatsapp-contact__label">
+                Chat with us
+            </span>
+        </a>
+    </div>
+</body></html>
