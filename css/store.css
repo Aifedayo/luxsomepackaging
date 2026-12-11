@@ -19,3 +19,33 @@ body[data-page] .store-bag #count{font-size:12px;min-width:22px;text-align:cente
 
 /* Retail product details */
 .rp-gallery{align-self:start;position:sticky;top:16px;min-width:0}.rp-gallery #rp-main{width:100%;aspect-ratio:4/5;object-fit:contain;background:#f8f4ef}.rp-thumbs{display:flex;gap:8px;overflow-x:auto;padding:8px 2px}.rp-thumbs button{background:white;border:1px solid #ddd;padding:3px;flex:0 0 72px;min-width:0}.rp-thumbs button[aria-pressed=true]{border:2px solid #665342}.rp-thumbs img{width:100%;aspect-ratio:1;object-fit:cover}.rp-sizes{border:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.rp-sizes legend{margin-bottom:10px}.rp-sizes label,.rp-accessory{display:flex;align-items:center;gap:10px;border:1px solid #ddd;padding:10px;cursor:pointer}.rp-sizes label:has(input:checked),.rp-accessory:has(input:checked){border-color:#665342;background:#f8f4ef}.rp-sizes input,.rp-accessory input{width:auto;flex:none}.rp-sizes small,.rp-accessory small{display:block;font-size:.8em;color:#555}.rp-accessory img{width:64px;height:64px;object-fit:cover}.rp-accessory{margin-bottom:8px}.retail-product details{border-top:1px solid #ddd;padding:14px 0}.retail-product summary{cursor:pointer}.retail-product #rp-total{font-weight:600}.retail-product #addbtn{width:100%}@media(max-width:760px){.rp-gallery{position:static}.rp-sizes{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Collection landing pages */
+body[data-page="catalogue"] #app{padding-top:18px}
+#app .rc-crumb{display:flex;flex-wrap:wrap;gap:9px;font-size:12px;color:var(--muted);margin-bottom:24px}
+#app .rc-hero{display:grid;grid-template-columns:1fr 1fr;gap:clamp(24px,5vw,72px);align-items:center;margin-bottom:32px}
+#app .rc-hero h1{font-size:clamp(32px,3.5vw,52px);margin:12px 0 18px}
+#app .rc-hero p{font-size:14px;line-height:1.7;margin-bottom:22px}
+#app .rc-hero figure{margin:0;min-width:0}
+#app .rc-hero img{display:block;width:100%;aspect-ratio:  4/3;object-fit:cover;background:#eee5d8}
+#app .rc-hero figcaption{font-size:11px;color:var(--muted);margin-top:5px}
+#app .rc-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--border);padding:8px 0 16px;scroll-margin-top:24px}
+#app .rc-toolbar p{font-size:13px;margin:0}
+#app .rc-sort{display:flex;align-items:center;gap:8px;font-size:12px;margin:0}
+#app .rc-sort select{width:auto;max-width:190px;font-size:12px;padding:9px}
+#app .rc-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px}
+#app .rc-filters{border-right:1px solid var(--border);padding:18px 18px 18px 0}
+#app .rc-filter-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#app .rc-filter-head h2{font-size:24px;margin:0}
+#app .rc-filter-head button{font-size:11px;padding:4px 6px;min-height:30px}
+#app .rc-filters details{border-bottom:1px solid var(--border);padding:12px 0}
+#app .rc-filters summary{font-size:14px;cursor:pointer;font-weight:500}
+#app .rc-filters label{display:flex;align-items:center;gap:9px;font-size:12px;margin:12px 0;cursor:pointer}
+#app .rc-filters input{width:14px;height:14px;flex:none;accent-color:#80654e}
+#app .rc-layout .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:20px 16px;align-content:start;padding-top:18px}
+#app .rc-layout .product{background:#fff;text-align:center;padding-bottom:12px}
+#app .rc-layout .product img{aspect-ratio:4/3;object-fit:cover}
+#app .rc-layout .product h2{font-size:21px;margin:10px 8px 4px}
+#app .rc-layout .product p{margin:7px auto}
+#app .rc-mobile-filter{display:none}
+@media(max-width:760px){#app .rc-hero{grid-template-columns:1fr;gap:18px}#app .rc-hero h1{font-size:34px}#app .rc-layout{grid-template-columns:1fr;gap:0}#app .rc-filters{display:none;border-right:0;border-bottom:1px solid var(--border);padding:16px 0}#app .rc-filters.rc-open{display:block}#app .rc-mobile-filter{display:inline-block;padding:8px 12px;font-size:12px}#app .rc-sort span{display:none}#app .rc-sort select{max-width:140px}#app .rc-layout .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px}#app .rc-layout .product h2{font-size:18px}}
