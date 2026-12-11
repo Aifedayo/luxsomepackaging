@@ -93,8 +93,8 @@
 				"PUBLIC_SITE_URL": "https://staging.luxsomepackaging.com",
 				"REPLY_TO_EMAIL": "hello@luxsomepackaging.com",
 				"PAYSTACK_MODE": "test",
-				"PAYSTACK_RECEIPT_OUTBOX_ENABLED": "false",
-				"PAYSTACK_RECONCILIATION_ENABLED": "false"
+				"PAYSTACK_RECEIPT_OUTBOX_ENABLED": "true",
+				"PAYSTACK_RECONCILIATION_ENABLED": "true"
 			},
 			"d1_databases": [
 				{
@@ -122,7 +122,8 @@
 			],
 			"triggers": {
 				"crons": [
-					"0 2 * * *"
+					"0 2 * * *",
+					"*/5 * * * *"
 				]
 			},
 			"vars": {
@@ -137,8 +138,8 @@
 				"PUBLIC_SITE_URL": "https://www.luxsomepackaging.com",
 				"REPLY_TO_EMAIL": "hello@luxsomepackaging.com",
 				"PAYSTACK_MODE": "live",
-				"PAYSTACK_RECEIPT_OUTBOX_ENABLED": "false",
-				"PAYSTACK_RECONCILIATION_ENABLED": "false"
+				"PAYSTACK_RECEIPT_OUTBOX_ENABLED": "true",
+				"PAYSTACK_RECONCILIATION_ENABLED": "true"
 			},
 			"d1_databases": [
 				{
