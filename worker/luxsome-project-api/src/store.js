@@ -5,7 +5,7 @@ const COLLECTIONS = {
     gift_boxes: ["single_colour", "two_colour", "band", "center_sleeve"],
     gift_bags: ["blank", "brown_paper"],
     accessories: ["band", "center_sleeve", "ribbon", "tassel"],
-    samples: ["swatches", "discovery_kit"]
+    samples: ["swatches", "discovery_kit", "packaging_sample"]
 };
 
 const SIZES = {
@@ -317,6 +317,10 @@ function validateProduct(data) {
     const colour_group = clean(data.colour_group);
     const styles = Array.isArray(data.styles) ? [...new Set(data.styles.map(clean))] : [];
     if ((colour_group && !COLOUR_GROUPS.includes(colour_group)) || styles.some(x => !BOX_STYLES.includes(x))) throw new StoreError("Invalid colour group or style.");
+    const sampleSku = clean(data.specifications?.sample_for_sku);
+    if (category === "samples" && collection === "packaging_sample") {
+        if (!/^[A-Z0-9_-]{1,80}$/i.test(sampleSku)) throw new StoreError("Enter the exact source packaging SKU.");
+    } else if (sampleSku) throw new StoreError("Source SKU is only for packaging samples.");
     const family = clean(data.specifications?.family);
     const handle = clean(data.specifications?.handle);
     const retailFinish = clean(data.specifications?.retail_finish);
@@ -325,7 +329,7 @@ function validateProduct(data) {
     if (retailFinish && (!["gift_boxes", "gift_bags"].includes(category) || !["plain", "blind_embossed", "blind_debossed"].includes(retailFinish))) throw new StoreError("Invalid retail finish.");
     return {
         colour_group, styles,
-        specifications: Object.fromEntries(["board", "paper", "finish", "closure", "construction", "packing", "branding", "family", "handle", "retail_finish"].map(k => [k, clean(data.specifications?.[k]).slice(0, 1000)])),
+        specifications: Object.fromEntries(["board", "paper", "finish", "closure", "construction", "packing", "branding", "family", "handle", "retail_finish", "sample_for_sku"].map(k => [k, clean(data.specifications?.[k]).slice(0, 1000)])),
         name,
         slug,
         category,
