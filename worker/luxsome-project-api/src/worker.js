@@ -12,6 +12,8 @@ const ARTWORK_PATH = "/artwork";
 const ARTWORK_SESSION_PATH = "/artwork/session";
 const ARTWORK_UPLOAD_PREFIX = "/artwork/upload/incoming/";
 
+import { handleStoreRequest } from "./store.js";
+
 export default {
     async fetch(request, env) {
         try {
@@ -19,6 +21,22 @@ export default {
 
             if (request.method === "OPTIONS") {
                 return handlePreflight(request, env);
+            }
+
+            if (
+                url.pathname.startsWith("/public/store/") ||
+                url.pathname.startsWith("/admin/store/")
+            ) {
+                return await handleStoreRequest(
+                    request,
+                    env,
+                    url,
+                    {
+                        jsonResponse,
+                        isAdminAuthorised,
+                        isAllowedOrigin
+                    }
+                );
             }
 
             if (request.method === "GET" && url.pathname === HEALTH_PATH) {
