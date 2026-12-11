@@ -48,3 +48,4 @@ const requestedTab = new URLSearchParams(
 switchTab(requestedTab === 'orders' ? 'orders' : 'products');
 
 })();
+;(()=>{const group=document.querySelector('[name="colour_group"]'),list=document.getElementById('retail-colours');if(!group||!list)return;function refresh(){list.replaceChildren(...(window.RetailBrowse?.palette[group.value]||[]).map(([name])=>new Option(name,name)));}group.addEventListener('change',refresh);document.getElementById('editor').addEventListener('focusin',refresh);refresh();})();
