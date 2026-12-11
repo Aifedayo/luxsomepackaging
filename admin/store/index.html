@@ -1,1 +1,87 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Store | Luxsome CRM</title><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/admin-store.css"></head><body class="store-admin"><main class="sa-shell"><header class="sa-header"><div><a href="/admin/">← CRM dashboard</a><p>RETAIL OPERATIONS</p><h1>Store management</h1></div><div><a href="/store/" target="_blank" rel="noopener">View store ↗</a> <button id="refresh">Refresh</button></div></header><nav class="sa-tabs"><button id="productsTab" aria-pressed="true">Products</button><button id="ordersTab" aria-pressed="false">Orders</button></nav><p id="notice" role="status" aria-live="polite"></p><section id="productsPanel"><div class="sa-toolbar"><input id="search" type="search" placeholder="Search products" aria-label="Search products"><button id="newProduct">+ New product</button></div><div id="products"></div></section><section id="ordersPanel" hidden><div class="sa-toolbar"><input id="orderSearch" type="search" placeholder="Search orders or customers" aria-label="Search orders"><select id="paymentFilter" aria-label="Payment status"><option value="">All payments</option><option>paid</option><option>pending</option><option>unpaid</option><option>failed</option><option>manual_review</option><option>refunded</option></select></div><div id="orders"></div></section><dialog id="editor"><form id="productForm"><div class="sa-toolbar"><h2 id="editorTitle">Product</h2><button type="button" id="closeEditor">Close</button></div><div class="sa-fields"><label>Name<input name="name" required maxlength="200"></label><label>Slug (optional)<input name="slug"></label><label>Category<select name="category"><option value="gift_boxes">Gift boxes</option><option value="gift_bags">Gift bags</option></select></label><label>Collection<select name="collection"></select></label><label>Colour<input name="color"></label><label>Status<select name="status"><option>draft</option><option>active</option><option>archived</option></select></label><label>Sort order<input name="sort_order" type="number" min="0" value="0" required></label><label><input name="featured" type="checkbox"> Featured</label></div><label>Description<textarea name="description" rows="3"></textarea></label><label>Image paths (one per line)<textarea name="images" rows="3" placeholder="/assets/images/store/example.webp"></textarea></label><div id="previews" class="sa-previews"></div><h3>Size variants</h3><div id="variants"></div><p id="formNotice" role="status"></p><button id="saveProduct" type="submit">Save product</button></form></dialog></main><script src="/js/environment.js"></script><script src="/js/admin-store.js"></script></body></html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Store | Luxsome CRM</title><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/admin-store.css"><link rel="stylesheet" href="/css/admin-v2.css"><link rel="stylesheet" href="/css/crm-sidebar.css"><link rel="stylesheet" href="/css/crm-responsive.css"></head><body class="crm-app-page store-admin"><div class="crm-app"><aside class="crm-sidebar" id="crmSidebar">
+            <div class="crm-sidebar__inner">
+                <a href="/admin/"><img src="/assets/images/luxsome-logo-white.png" alt="Luxsome Packaging" style="width:160px"></a>
+
+                <nav class="crm-nav" aria-label="CRM navigation">
+                    <section class="crm-nav__group" aria-labelledby="navOverviewLabel">
+                        <p id="navOverviewLabel" class="crm-nav__label">Overview</p>
+
+                        <a class="crm-nav__item" href="/admin/">
+                            <span>Dashboard</span>
+                            <small id="navAllCount">0</small>
+                        </a>
+                    </section>
+
+                    <section class="crm-nav__group" aria-labelledby="navSalesLabel">
+                        <p id="navSalesLabel" class="crm-nav__label">Sales</p>
+
+                        <a class="crm-nav__item" href="/admin/">
+                            <span>Project briefs</span>
+                            <small id="navProjectCount">0</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/">
+                            <span>Quotation requests</span>
+                            <small id="navQuotationRequestCount">0</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/">
+                            <span>Sample requests</span>
+                            <small id="navSampleCount">0</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/">
+                            <span>Contact messages</span>
+                            <small id="navContactCount">0</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/">
+                            <span>Quotations</span>
+                            <small id="navQuotationCount">0</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/invoices/">
+                            <span>Invoices</span>
+                            <small aria-hidden="true">→</small>
+                        </a>
+                    </section>
+
+                    <section class="crm-nav__group" aria-labelledby="navOperationsLabel">
+                        <p id="navOperationsLabel" class="crm-nav__label">Operations</p>
+
+                        <a class="crm-nav__item" href="/admin/orders/">
+                            <span>Orders</span>
+                            <small aria-hidden="true">→</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/production/">
+                            <span>Production</span>
+                            <small aria-hidden="true">→</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/inventory/">
+                            <span>Inventory</span>
+                            <small aria-hidden="true">→</small>
+                        </a>
+                    </section>
+
+                    <section class="crm-nav__group" aria-labelledby="navStoreLabel">
+                        <p id="navStoreLabel" class="crm-nav__label">
+                            Gift Shop
+                        </p>
+
+                        <a class="crm-nav__item" href="/admin/store/?tab=products">
+                            <span>Products</span>
+                            <small aria-hidden="true">→</small>
+                        </a>
+
+                        <a class="crm-nav__item" href="/admin/store/?tab=orders">
+                            <span>Store Orders</span>
+                            <small aria-hidden="true">→</small>
+                        </a>
+                    </section>
+                </nav>
+            </div>
+
+            
+        </aside><div class="crm-main"><main class="sa-shell"><header class="sa-header"><div><a href="/admin/">← CRM dashboard</a><p>RETAIL OPERATIONS</p><h1>Store management</h1></div><div><a href="/store/" target="_blank" rel="noopener">View store ↗</a> <button id="refresh">Refresh</button></div></header><nav class="sa-tabs"><button id="productsTab" aria-pressed="true">Products</button><button id="ordersTab" aria-pressed="false">Orders</button></nav><p id="notice" role="status" aria-live="polite"></p><section id="productsPanel"><div class="sa-toolbar"><input id="search" type="search" placeholder="Search products" aria-label="Search products"><button id="newProduct">+ New product</button></div><div id="products"></div></section><section id="ordersPanel" hidden><div class="sa-toolbar"><input id="orderSearch" type="search" placeholder="Search orders or customers" aria-label="Search orders"><select id="paymentFilter" aria-label="Payment status"><option value="">All payments</option><option>paid</option><option>pending</option><option>unpaid</option><option>failed</option><option>manual_review</option><option>refunded</option></select></div><div id="orders"></div></section><dialog id="editor"><form id="productForm"><div class="sa-toolbar"><h2 id="editorTitle">Product</h2><button type="button" id="closeEditor">Close</button></div><div class="sa-fields"><label>Name<input name="name" required maxlength="200"></label><label>Slug (optional)<input name="slug"></label><label>Category<select name="category"><option value="gift_boxes">Gift boxes</option><option value="gift_bags">Gift bags</option></select></label><label>Collection<select name="collection"></select></label><label>Colour<input name="color"></label><label>Status<select name="status"><option>draft</option><option>active</option><option>archived</option></select></label><label>Sort order<input name="sort_order" type="number" min="0" value="0" required></label><label><input name="featured" type="checkbox"> Featured</label></div><label>Description<textarea name="description" rows="3"></textarea></label><label>Image paths (one per line)<textarea name="images" rows="3" placeholder="/assets/images/store/example.webp"></textarea></label><div id="previews" class="sa-previews"></div><h3>Size variants</h3><div id="variants"></div><p id="formNotice" role="status"></p><button id="saveProduct" type="submit">Save product</button></form></dialog></main></div></div><script src="/js/environment.js"></script><script src="/js/admin-store.js"></script></body></html>

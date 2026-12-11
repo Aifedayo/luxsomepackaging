@@ -33,5 +33,17 @@ form.onsubmit=async e=>{e.preventDefault();const b=$('saveProduct');b.disabled=t
 function renderOrders(){const root=$('orders');root.replaceChildren();const q=$('orderSearch').value.toLowerCase(),filter=$('paymentFilter').value;for(const o of orders.filter(o=>(!filter||o.payment_status===filter)&&[o.order_reference,o.customer_name,o.customer_email,o.customer_phone].join(' ').toLowerCase().includes(q))){const c=el('article',null,'sa-card');c.append(el('h3',`${o.order_reference} · ${money(o.total_subunit)}`),el('p',`${o.payment_status} · ${o.fulfilment_status} · ${o.created_at}`),el('p',`${o.customer_name} · ${o.customer_email} · ${o.customer_phone}`),el('p',o.delivery_method==='pickup'?'Pickup':`Delivery (charged separately): ${[o.delivery_address,o.delivery_city,o.delivery_state].filter(Boolean).join(', ')}`));if(o.customer_note)c.append(el('p',`Note: ${o.customer_note}`));const list=el('ul',null,'sa-order-items');for(const i of o.items||[])list.append(el('li',`${i.quantity} × ${i.product_name} (${i.size_label}) — ${money(i.line_total_subunit)} · ${i.fulfilment_type} · ${i.lead_time_days} days`));c.append(list);for(const p of o.payments||[])c.append(el('p',`${p.provider_reference} · ${p.status}${p.review_reason?' · '+p.review_reason:''}`));if(o.payment_status==='paid'&&o.fulfilment_status!=='cancelled'){const s=el('select');s.setAttribute('aria-label','Fulfilment status');for(const x of ['pending','processing','ready','dispatched','completed'])s.add(new Option(x,x));s.value=o.fulfilment_status;const b=button('Update fulfilment',async()=>{b.disabled=true;try{await api('orders/'+o.id,'PATCH',{fulfilment_status:s.value});await load();notice('Order updated.');}catch(e){notice(e.message,true);}finally{b.disabled=false;}});c.append(s,b);}root.append(c);}if(!root.children.length)root.append(el('p','No matching orders.'));}
 async function load(){try{notice('Loading…');if(tab==='products'){products=(await api('products')).products;renderProducts();}else{orders=(await api('orders')).orders;renderOrders();}notice('');}catch(e){notice(e.message,true);}}
 function switchTab(t){tab=t;for(const k of ['products','orders']){$(k+'Panel').hidden=k!==t;$(k+'Tab').setAttribute('aria-pressed',String(k===t));}load();}
-$('productsTab').onclick=()=>switchTab('products');$('ordersTab').onclick=()=>switchTab('orders');$('refresh').onclick=load;$('search').oninput=renderProducts;$('orderSearch').oninput=renderOrders;$('paymentFilter').onchange=renderOrders;load();
+$('productsTab').onclick = () => switchTab('products');
+$('ordersTab').onclick = () => switchTab('orders');
+$('refresh').onclick = load;
+$('search').oninput = renderProducts;
+$('orderSearch').oninput = renderOrders;
+$('paymentFilter').onchange = renderOrders;
+
+const requestedTab = new URLSearchParams(
+    window.location.search
+).get('tab');
+
+switchTab(requestedTab === 'orders' ? 'orders' : 'products');
+
 })();
