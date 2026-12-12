@@ -64,7 +64,7 @@ function renderColours(){
  const styles=x=>JSON.stringify([...new Set(x.styles||[])].sort());
  // Match construction, material family, size and known finish; never match by colour alone.
  const fields=['board','paper','finish','closure','construction','handle','retail_finish','family'];
- const equivalent=x=>x.category===p.category&&x.collection===p.collection&&x.colour_group===p.colour_group&&styles(x)===styles(p)&&fields.every(k=>k==='paper'||key(x.specifications?.[k])===key(p.specifications?.[k]))&&x.variants.some(a=>a.size_label===v.size_label&&a.width_cm===v.width_cm&&a.height_cm===v.height_cm&&a.depth_cm===v.depth_cm);
+ const equivalent=x=>x.category===p.category&&(['gift_boxes','gift_bags'].includes(p.category)?(p.specifications?.family&&x.specifications?.family===p.specifications.family||x.collection===p.collection):x.collection===p.collection)&&x.colour_group===p.colour_group&&styles(x)===styles(p)&&fields.every(k=>k==='paper'||key(x.specifications?.[k])===key(p.specifications?.[k]))&&x.variants.some(a=>a.size_label===v.size_label&&a.width_cm===v.width_cm&&a.height_cm===v.height_cm&&a.depth_cm===v.depth_cm);
  const matches=[p,...catalogue.filter(x=>x.id!==p.id&&equivalent(x))];
  const shades=palette.filter(([name])=>matches.some(x=>key(x.color)===key(name)));
  if(!shades.length){target.innerHTML='';return;}
@@ -77,7 +77,7 @@ function renderPurchaseOptions(){
  const labels={twisted_rope:'Twisted rope',grosgrain:'Grosgrain',plain:'Plain',blind_embossed:'Blind embossed',blind_debossed:'Blind debossed'};
  const keys=p.category==='gift_bags'?['handle','retail_finish']:['retail_finish'];
  const sameSize=a=>a.size_label===v.size_label&&a.width_cm===v.width_cm&&a.height_cm===v.height_cm&&a.depth_cm===v.depth_cm;
- const matches=[p,...catalogue.filter(x=>x.id!==p.id&&x.category===p.category&&x.collection===p.collection&&x.colour_group===p.colour_group&&x.color===p.color&&x.specifications?.family===spec.family&&x.variants.some(sameSize))];
+ const matches=[p,...catalogue.filter(x=>x.id!==p.id&&x.category===p.category&&(['gift_boxes','gift_bags'].includes(p.category)?(p.specifications?.family&&x.specifications?.family===p.specifications.family||x.collection===p.collection):x.collection===p.collection)&&x.colour_group===p.colour_group&&x.color===p.color&&x.specifications?.family===spec.family&&x.variants.some(sameSize))];
  for(const k of keys){
   if(!labels[spec[k]])continue;
   const other=keys.filter(t=>t!==k);
