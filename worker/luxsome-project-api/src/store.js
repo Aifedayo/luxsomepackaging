@@ -231,10 +231,9 @@ function validateProduct(data) {
 
     if (
         !Array.isArray(data.variants) ||
-        data.variants.length === 0 ||
-        data.variants.length > 16
+        data.variants.length !== 1
     ) {
-        throw new StoreError("Provide between one and sixteen size variants.");
+        throw new StoreError("Provide exactly one size per product. Create separate products for other sizes.");
     }
 
     const seenSizes = new Set();
