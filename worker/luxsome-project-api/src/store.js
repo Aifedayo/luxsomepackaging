@@ -1,6 +1,6 @@
 
 const COLOUR_GROUPS = ["essentials", "limited_special_paper", "linen", "natural", "faux_leather", "metal_elements"];
-const BOX_STYLES = ["decorative_sides", "changeable_ribbon", "faux_leather", "fixed_ribbon_lift_off", "luxury_linen", "magnetic_closure", "natural_kraft", "no_ribbon", "square_cube"];
+const BOX_STYLES = ["decorative_sides", "changeable_ribbon", "faux_leather", "fixed_ribbon_lift_off", "luxury_linen", "magnetic_closure", "natural_kraft", "no_ribbon", "square_cube", "rimmed_lift_off", "book_style"];
 const COLLECTIONS = {
     gift_boxes: ["single_colour", "two_colour", "band", "center_sleeve"],
     gift_bags: ["blank", "brown_paper"],
