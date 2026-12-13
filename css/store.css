@@ -231,3 +231,13 @@ body[data-page="catalogue"] #app .rc-layout .product:focus-within {outline: 2px 
 #app .pd-dim-table thead{background:#f4f0ea}
 #app #pd-fixed-size small{display:block;margin-top:6px;color:#756b61}
 @media(max-width:480px){#app .pd-dim-table th,#app .pd-dim-table td{padding:8px 4px;font-size:11px}}
+
+/* Glass measurement segmented control */
+#app .pd-dim-toggle{position:relative;isolation:isolate;display:grid;grid-template-columns:1fr 1fr;gap:0;width:166px;box-sizing:border-box;padding:4px;border:1px solid rgba(112,85,65,.16);border-radius:999px;background:linear-gradient(145deg,rgba(255,255,255,.88),rgba(232,222,210,.48));backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:inset 0 1px 2px #fff,0 3px 10px rgba(73,39,28,.07)}
+#app .pd-dim-toggle::before{content:"";position:absolute;z-index:-1;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/2);border-radius:999px;background:linear-gradient(155deg,#927361 0%,#65483a 46%,#49271c 100%);box-shadow:inset 0 1px 1px rgba(255,255,255,.45),0 2px 5px rgba(73,39,28,.24);transition:transform .28s cubic-bezier(.22,.8,.25,1);pointer-events:none}
+#app .pd-dim-toggle:has([data-unit="in"][aria-pressed="true"])::before{transform:translateX(100%)}
+#app .pd-dim-toggle button,#app .pd-dim-toggle button[aria-pressed=true]{position:relative;background:transparent;border:0;box-shadow:none;padding:0 6px;min-height:36px;border-radius:999px;font:600 10px/1 Arial,sans-serif;letter-spacing:.07em;transition:color .2s;color:#65574e}
+#app .pd-dim-toggle button[aria-pressed=true]{color:#fff}
+#app .pd-dim-toggle button:focus-visible{outline:2px solid #79513e;outline-offset:3px}
+@supports not selector(:has(*)){#app .pd-dim-toggle::before{display:none}#app .pd-dim-toggle button[aria-pressed=true]{background:#65483a}}
+@media(prefers-reduced-motion:reduce){#app .pd-dim-toggle::before,#app .pd-dim-toggle button{transition:none}}
