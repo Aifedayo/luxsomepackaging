@@ -1163,6 +1163,34 @@ export async function handleStoreRequest(
     }
 
     try {
+        if (method === 'GET' && [ '/admin/store/shipping', '/public/store/shipping' ].includes(path)) {
+            const states = (await env.DB.prepare('SELECT * FROM store_shipping_states ORDER BY name').all()).results;
+            const areas = (await env.DB.prepare('SELECT * FROM store_shipping_areas '+(admin?'':'WHERE active=1 ')+'ORDER BY name').all()).results;
+            return respond({success:true,states,areas});
+        }
+        if (method === 'POST' && path === '/admin/store/shipping') {
+            const d = await request.json().catch(()=>null);
+            if (!d || typeof d !== 'object') throw new StoreError('Invalid shipping data.');
+            const state = integer(d.state_id,'state',1);
+            if (!await env.DB.prepare('SELECT id FROM store_shipping_states WHERE id=?').bind(state).first()) throw new StoreError('Unknown state.');
+            const fee = d.fee_subunit === null ? null : integer(d.fee_subunit,'fee');
+            const eta = clean(d.eta);
+            if (eta.length>120 || typeof d.active !== 'boolean') throw new StoreError('Invalid shipping settings.');
+            if (d.bulk === true) {
+                await env.DB.prepare('UPDATE store_shipping_areas SET fee_subunit=?,eta=? WHERE state_id=? AND active=1').bind(fee,eta,state).run();
+            } else {
+                const name = clean(d.name);
+                if (!name || name.length>100) throw new StoreError('Invalid area name.');
+                if (d.id) {
+                    const result=await env.DB.prepare('UPDATE store_shipping_areas SET name=?,fee_subunit=?,eta=?,active=? WHERE id=? AND state_id=?').bind(name,fee,eta,Number(d.active),integer(d.id,'area',1),state).run();
+                    if (!result.meta.changes) throw new StoreError('Area not found.',404);
+                } else {
+                    await env.DB.prepare('INSERT INTO store_shipping_areas(state_id,name,fee_subunit,eta,active) VALUES(?,?,?,?,?)').bind(state,name,fee,eta,Number(d.active)).run();
+                }
+            }
+            return respond({success:true});
+        }
+
         if (
             method === "GET" &&
             path === "/public/store/products"
