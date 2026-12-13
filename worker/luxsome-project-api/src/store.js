@@ -582,14 +582,8 @@ function validateCheckout(data) {
         );
     }
 
-    if (
-        deliveryMethod === "delivery" &&
-        data.delivery_fee_acknowledged !== true
-    ) {
-        throw new StoreError(
-            "Confirm that delivery will be charged separately."
-        );
-    }
+    const areaId = deliveryMethod === 'delivery' ? integer(data.shipping_area_id, 'delivery area', 1) : null;
+    const expectedFee = deliveryMethod === 'delivery' ? integer(data.shipping_fee_subunit, 'shipping fee', 0) : 0;
 
     const checkoutKey = clean(data.checkout_key);
 
@@ -653,6 +647,8 @@ function validateCheckout(data) {
                 ? state.slice(0, 100)
                 : null,
 
+        shipping_area_id: areaId,
+        shipping_fee_subunit: expectedFee,
         customer_note: clean(data.customer_note).slice(0, 1000),
 
         items: Array.from(grouped, ([variant_id, quantity]) => ({
@@ -787,6 +783,12 @@ async function createStoreOrder(db, data) {
 
     const cart = await priceStoreCart(db, checkout.items);
 
+    if (checkout.delivery_method === 'delivery') {
+        const area = await db.prepare(`SELECT a.*, s.name AS state_name FROM store_shipping_areas a JOIN store_shipping_states s ON s.id=a.state_id WHERE a.id=? AND a.active=1`).bind(checkout.shipping_area_id).first();
+        if (!area || area.fee_subunit === null || area.name !== checkout.delivery_city || area.state_name !== checkout.delivery_state || area.fee_subunit !== checkout.shipping_fee_subunit) throw new StoreError('Delivery rate unavailable or changed. Refresh checkout and review your total.', 409);
+        cart.delivery_fee_subunit = area.fee_subunit;
+        cart.total_subunit = cart.subtotal_subunit + area.fee_subunit;
+    }
     const reference = generateStoreOrderReference();
     const publicToken = generateStorePublicToken();
 
@@ -993,7 +995,7 @@ async function startStoreCheckout(env, data, paystackRequest) {
     const items = await db.prepare('SELECT variant_id, quantity FROM store_order_items WHERE order_id = ?')
         .bind(order.id).all();
     const canonical = rows => JSON.stringify(rows.map(x => [x.variant_id, x.quantity]).sort((a,b) => a[0]-b[0]));
-    if (canonical(items.results || []) !== canonical(input.items) ||
+    if (order.delivery_fee_subunit !== input.shipping_fee_subunit || canonical(items.results || []) !== canonical(input.items) ||
         ['customer_name','customer_email','customer_phone','delivery_method','delivery_address','delivery_city','delivery_state','customer_note']
             .some(key => (order[key] ?? '') !== (input[key] ?? ''))) {
         throw new StoreError('Checkout details changed. Start a new checkout.', 409);
@@ -1104,7 +1106,7 @@ async function sendStoreConfirmation(env,order) {
     const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json',
         'Idempotency-Key':`luxsome-${env.ENVIRONMENT}-store-${order.order_reference}`},signal:AbortSignal.timeout(15000),body:JSON.stringify({
         from:env.FROM_EMAIL,to:[order.customer_email],subject:`Order confirmed | ${order.order_reference}`,
-        text:`Thank you for shopping with Luxsome Packaging. Your payment of NGN ${(order.total_subunit/100).toFixed(2)} has been confirmed.\nOrder: ${order.order_reference}\n${order.delivery_method==='delivery'?'Delivery will be arranged and charged separately.':'We will contact you when your order is ready for pickup.'}\nView your order: ${link}`
+        text:`Thank you for shopping with Luxsome Packaging. Your payment of NGN ${(order.total_subunit/100).toFixed(2)} has been confirmed.\nOrder: ${order.order_reference}\n${order.delivery_method==='delivery'?'Your delivery fee is included in your order total.':'We will contact you when your order is ready for pickup.'}\nView your order: ${link}`
     })});
     if(!response.ok) throw new Error(`Order email failed: ${response.status}`);
     await env.DB.prepare('UPDATE store_orders SET confirmation_sent_at=? WHERE id=? AND confirmation_sent_at IS NULL').bind(new Date().toISOString(),order.id).run();
