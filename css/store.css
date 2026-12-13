@@ -133,3 +133,19 @@ body[data-page="catalogue"] #app .rc-layout .product:focus-within {outline: 2px 
 #app .retail-product .pd-buy{background:white;border:1px solid #e5ded6;border-radius:8px;padding:14px} #app .retail-product #addbtn{width:100%;min-height:46px}
 #app .pd-info,#app #pd-related{max-width:1180px;margin:32px auto} #app .pd-tabs{display:flex;flex-wrap:wrap;gap:8px}
 @media(max-width:760px){#app .retail-product{grid-template-columns:minmax(0,1fr);gap:20px}#app .retail-product h1{font-size:28px}#app .pd-related-grid{grid-template-columns:repeat(2,minmax(0,1fr))}#app .retail-product .pd-buy{position:sticky;bottom:0;z-index:2}}
+
+/* Compact optional decorations and fixed product colour */
+#app #pd-other-colours{max-width:1180px;margin:32px auto}
+#app #rp-accessories{margin:24px 0 16px}
+#app #rp-accessories h2{font-size:24px;margin:0 0 6px}
+#app #rp-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#app #rp-options .rp-accessory{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:10px;margin:0;min-width:0;background:white;border:1px solid #e5ded6;border-radius:9px;box-shadow:0 3px 12px #49271c0a;overflow:hidden}
+#app #rp-options .rp-accessory[hidden],#app #rp-more[hidden],#app #pd-other-colours[hidden]{display:none!important}
+#app #rp-options .rp-accessory:has(input:checked){border-color:#79513e;background:#f8f4ef;box-shadow:0 0 0 1px #79513e}
+#app #rp-options .rp-accessory input{position:absolute;top:12px;right:12px;width:18px;height:18px;accent-color:#653827;margin:0;z-index:1}
+#app #rp-options .rp-accessory img{width:100%;height:100px;object-fit:contain;border-radius:5px;background:#faf8f5}
+#app #rp-options .rp-accessory span{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+#app #rp-options .rp-accessory small{font-size:11px;margin-top:4px;color:#62584f}
+#app #rp-more{width:100%;margin-top:12px;font-size:13px}
+#app .retail-product .pd-buy{position:static}
+@media(max-width:760px){#app #rp-options{gap:8px}#app #rp-options .rp-accessory{padding:8px}#app #rp-options .rp-accessory img{height:84px}}
