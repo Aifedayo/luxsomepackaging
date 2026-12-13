@@ -1,3 +1,4 @@
+import {ensureReceipt,receiptPdf} from './store-receipts.js';
 
 const COLOUR_GROUPS = ["essentials", "limited_special_paper", "linen", "natural", "faux_leather", "metal_elements"];
 const BOX_STYLES = ["decorative_sides", "changeable_ribbon", "faux_leather", "fixed_ribbon_lift_off", "luxury_linen", "magnetic_closure", "natural_kraft", "no_ribbon", "square_cube", "rimmed_lift_off", "book_style"];
@@ -1099,6 +1100,7 @@ export async function verifyStorePayment(env, reference, paystackRequest) {
     statements.push(db.prepare(`UPDATE store_orders SET payment_status='manual_review',updated_at=? WHERE id=?
         AND EXISTS(SELECT 1 FROM store_payments WHERE id=? AND status='manual_review') AND payment_status<>'paid'`).bind(now,payment.order_id,payment.id));
     await db.batch(statements);
+    await ensureReceipt(db,payment.order_id);
 }
 
 async function expireStoreOrder(db,id) {
@@ -1113,14 +1115,17 @@ async function expireStoreOrder(db,id) {
     ]);
 }
 
-async function sendStoreConfirmation(env,order) {
+async function sendStoreConfirmation(env,order,resend=false) {
+    const receipt=await ensureReceipt(env.DB,order.id);
+    if(!receipt || order.payment_status!=='paid') throw new StoreError('Verified payment required.',409);
     const link=`${env.PUBLIC_SITE_URL.replace(/\/$/,'')}/store/confirmation/?token=${encodeURIComponent(order.public_token)}`;
     const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json',
-        'Idempotency-Key':`luxsome-${env.ENVIRONMENT}-store-${order.order_reference}`},signal:AbortSignal.timeout(15000),body:JSON.stringify({
-        from:env.FROM_EMAIL,to:[order.customer_email],subject:`Order confirmed | ${order.order_reference}`,
+        'Idempotency-Key':`luxsome-${env.ENVIRONMENT}-store-${order.order_reference}-${resend?crypto.randomUUID():"receipt-v1"}`},signal:AbortSignal.timeout(15000),body:JSON.stringify({
+        attachments:[{filename:receipt.receipt_number+".pdf",content:receiptPdf(receipt)}],from:env.FROM_EMAIL,to:[order.customer_email],subject:`Order confirmed | ${order.order_reference}`,
         text:`Thank you for shopping with Luxsome Packaging. Your payment of NGN ${(order.total_subunit/100).toFixed(2)} has been confirmed.\nOrder: ${order.order_reference}\n${order.delivery_method==='delivery'?'Your delivery fee is included in your order total.':'We will contact you when your order is ready for pickup.'}\nView your order: ${link}`
     })});
     if(!response.ok) throw new Error(`Order email failed: ${response.status}`);
+    await env.DB.prepare('UPDATE store_receipts SET email_sent_at=? WHERE order_id=?').bind(new Date().toISOString(),order.id).run();
     await env.DB.prepare('UPDATE store_orders SET confirmation_sent_at=? WHERE id=? AND confirmation_sent_at IS NULL').bind(new Date().toISOString(),order.id).run();
 }
 
@@ -1272,6 +1277,15 @@ export async function handleStoreRequest(
             if (!data || typeof data !== "object" || Array.isArray(data)) throw new StoreError("Invalid checkout.");
             return respond({success:true, ...await startStoreCheckout(env,data,paystackRequest)});
         }
+        const publicReceipt=path.match(/^\/public\/store\/orders\/([a-f0-9]{64})\/receipt$/);
+        const adminReceipt=path.match(/^\/admin\/store\/orders\/(\d+)\/receipt(\/resend)?$/);
+        if ((publicReceipt && method==='GET') || (adminReceipt && ((!adminReceipt[2] && method==='GET') || (adminReceipt[2] && method==='POST')))) {
+            const o=publicReceipt?await env.DB.prepare('SELECT * FROM store_orders WHERE public_token=?').bind(publicReceipt[1]).first():await env.DB.prepare('SELECT * FROM store_orders WHERE id=?').bind(Number(adminReceipt[1])).first();
+            if(!o || o.payment_status!=='paid') throw new StoreError('Paid order not found.',404);
+            const r=await ensureReceipt(env.DB,o.id);if(!r)throw new StoreError('Receipt unavailable.',409);
+            if(adminReceipt?.[2]){await sendStoreConfirmation(env,o,true);return respond({success:true});}
+            const response=respond({success:true,receipt_number:r.receipt_number,issued_at:r.issued_at,pdf_base64:receiptPdf(r)});response.headers.set('Cache-Control','no-store');return response;
+        }
         const orderMatch = path.match(/^\/public\/store\/orders\/([a-f0-9]{64})$/);
         if (method === "GET" && orderMatch) {
             return respond({success:true,order:await storeOrderDetail(env.DB,orderMatch[1])});
@@ -1285,7 +1299,7 @@ export async function handleStoreRequest(
             return respond({success:true,order:await storeOrderDetail(env.DB,token)});
         }
         if (method === "GET" && path === "/admin/store/orders") {
-            const orders=await env.DB.prepare("SELECT * FROM store_orders ORDER BY id DESC LIMIT 100").all();
+            const orders=await env.DB.prepare("SELECT o.*,r.receipt_number,r.issued_at AS receipt_issued_at,r.email_sent_at AS receipt_email_sent_at FROM store_orders o LEFT JOIN store_receipts r ON r.order_id=o.id ORDER BY o.id DESC LIMIT 100").all();
             const items=await env.DB.prepare("SELECT * FROM store_order_items WHERE order_id IN (SELECT id FROM store_orders ORDER BY id DESC LIMIT 100)").all();
             const payments=await env.DB.prepare("SELECT order_id,provider_reference,status,review_reason FROM store_payments WHERE order_id IN (SELECT id FROM store_orders ORDER BY id DESC LIMIT 100)").all();
             return respond({success:true,orders:(orders.results||[]).map(o=>({...o,items:(items.results||[]).filter(i=>i.order_id===o.id),payments:(payments.results||[]).filter(p=>p.order_id===o.id)}))});
