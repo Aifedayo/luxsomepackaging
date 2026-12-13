@@ -8,8 +8,8 @@ const item=(p,v,q=1)=>({item_id:v.sku,item_name:p.name,item_category:p.category,
 const rowItems=rows=>rows.filter(i=>i.v).map(i=>item(i.p,i.v,i.quantity));
 const policies='<p class="muted"><a href="/store/delivery/">Delivery &amp; pickup</a> · <a href="/store/returns/">Returns &amp; refunds</a></p>';
 const pickup='Wuraola Botu Close, Aina Obembe Road, Ipaja, Lagos. Monday–Saturday, 9am–5pm. Wait for readiness confirmation.';
-const labels={single_colour:'Single colour boxes',two_colour:'Two colour boxes',band:'Bands',center_sleeve:'Centre sleeves',blank:'Ivory bags',brown_paper:'Brown paper bags',ribbon:'Ribbons',tassel:'Tassels',swatches:'Paper swatches',discovery_kit:'Discovery kits',packaging_sample:'Packaging samples'};
-const categories={gift_boxes:'Gift boxes',gift_bags:'Gift bags',accessories:'Accessories',samples:'Samples & swatches'};
+const labels={single_colour:'Single colour boxes',two_colour:'Two colour boxes',band:'Elastic bands',center_sleeve:'Sleeves',blank:'Ivory bags',brown_paper:'Brown paper bags',ribbon:'Ribbons',tassel:'Tassels',swatches:'Paper swatches',discovery_kit:'Discovery kits',packaging_sample:'Packaging samples'};
+const categories={gift_boxes:'Gift boxes',gift_bags:'Gift bags',accessories:'Decorations',samples:'Buy a Sample'};
 const productLabel=p=>p.category==='gift_boxes'&&['band','center_sleeve'].includes(p.collection)?(p.collection==='band'?'Band boxes':'Centre sleeve boxes'):labels[p.collection]||p.collection;
 const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 let cart=read('luxsome-store-cart',[]);
@@ -68,7 +68,7 @@ function renderColours(){
  const matches=[p,...catalogue.filter(x=>x.id!==p.id&&equivalent(x))];
  const shades=palette.filter(([name])=>matches.some(x=>key(x.color)===key(name)));
  if(!shades.length){target.innerHTML='';return;}
- target.innerHTML=`<p class="pd-colour-label">Colour: <strong>${esc(p.color)}</strong></p><div class="pd-colour-swatches">${shades.map(([name,hex])=>{const same=key(name)===key(p.color), alternatives=matches.filter(x=>key(x.color)===key(name)), x=same?p:alternatives.length===1?alternatives[0]:null;if(!x)return '';const swatch=`<span class="rb-swatch rb-faceted ${p.colour_group==='linen'?'rb-linen':''} ${p.colour_group==='metal_elements'?'rb-metal':''} ${name==='Silver Rainbow'?'rb-rainbow':''}" style="--shade:${esc(hex)}"></span><span>${esc(name)}</span>`;return same?`<span class="pd-colour-choice is-current" aria-current="true">${swatch}</span>`:`<a class="pd-colour-choice" href="/store/product/?${new URLSearchParams({slug:x.slug,size:v.size_label})}" aria-label="View ${esc(name)} in ${esc(sizeName(v))}">${swatch}</a>`;}).join('')}</div>`;
+ target.innerHTML=`<p class="pd-colour-label">Colour: <strong>${esc(p.color)}</strong></p><div class="pd-colour-swatches">${shades.map(([name,hex])=>{const same=key(name)===key(p.color), alternatives=matches.filter(x=>key(x.color)===key(name)), x=same?p:alternatives.length===1?alternatives[0]:null;if(!x)return '';const swatch=`<span class="rb-swatch rb-paper ${p.colour_group==='faux_leather'?'rb-leather':p.colour_group==='limited_special_paper'?'rb-shiny':''} ${p.colour_group==='metal_elements'?'rb-metal':''} ${name==='Silver Rainbow'?'rb-rainbow':''}" style="--shade:${esc(hex)}"></span><span>${esc(name)}</span>`;return same?`<span class="pd-colour-choice is-current" aria-current="true">${swatch}</span>`:`<a class="pd-colour-choice" href="/store/product/?${new URLSearchParams({slug:x.slug,size:v.size_label})}" aria-label="View ${esc(name)} in ${esc(sizeName(v))}">${swatch}</a>`;}).join('')}</div>`;
 }
 function renderPurchaseOptions(){
  const root=document.querySelector('#pd-purchase-options'),v=current(),spec=p.specifications||{};

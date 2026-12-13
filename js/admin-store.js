@@ -3,7 +3,7 @@
 const $=id=>document.getElementById(id), token=sessionStorage.getItem('luxsomeAdminToken');
 if(!token){location.replace('/admin/login/');return;}
 const base=window.LUXSOME.apiBase, form=$('productForm'), fields=form.elements;
-const collections={gift_boxes:{single_colour:'Single colour',two_colour:'Two colour',band:'Band (legacy)',center_sleeve:'Centre sleeve (legacy)'},gift_bags:{blank:'Ivory',brown_paper:'Brown paper'},accessories:{band:'Band',center_sleeve:'Centre sleeve',ribbon:'Ribbon',tassel:'Tassel'},samples:{swatches:'Paper swatches',discovery_kit:'Discovery kit',packaging_sample:'Packaging sample'}};
+const collections={gift_boxes:{single_colour:'Single colour',two_colour:'Two colour',band:'Band (legacy)',center_sleeve:'Centre sleeve (legacy)'},gift_bags:{blank:'Ivory',brown_paper:'Brown paper'},accessories:{band:'Elastic band',center_sleeve:'Sleeve',ribbon:'Ribbon (legacy)',tassel:'Tassel (legacy)'},samples:{swatches:'Paper swatches',discovery_kit:'Discovery kit',packaging_sample:'Packaging sample'}};
 const sizes={gift_boxes:{medium:'25 × 20 × 8 cm (legacy)',large:'30 × 25 × 9 cm (legacy)',small:'11 × 11.5 × 5 cm',a6_shallow:'18 × 13 × 4 cm',a5_shallow:'23.5 × 17 × 4 cm',a5_deep:'23.5 × 17 × 10 cm',medium_standard:'22 × 22.5 × 6.5 cm',medium_lift_off:'27 × 27 × 12 cm',single_bottle:'35 × 11 × 10 cm',a4_document:'35.5 × 23 × 3 cm',a4_shallow:'33 × 25 × 7 cm',a4_deep:'33 × 25 × 11 cm',large_standard:'30 × 30 × 9 cm',xl_deep:'35 × 35 × 15 cm',a3_deep:'45 × 33 × 20 cm',a3_shallow:'45 × 33 × 10 cm'},gift_bags:{landscape:'31 × 25 × 12 cm',portrait:'26 × 32 × 10 cm'}};
 let products=[],orders=[],editing=null,tab='products';
 const money=n=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(Number(n)/100);
