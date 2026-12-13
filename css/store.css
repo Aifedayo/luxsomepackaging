@@ -220,3 +220,14 @@ body[data-page="catalogue"] #app .rc-layout .product:focus-within {outline: 2px 
 #app .pd-info [data-pd-panel][hidden]{display:none!important}
 #app .pd-info [data-pd-panel] h3{font-size:26px;margin:0 0 12px}
 @media(max-width:760px){#app .retail-product{grid-template-columns:1fr;gap:20px}#app .retail-product h1{font-size:30px}#app .pd-info [data-pd-panel]{padding:16px}#app .pd-tabs button{padding:12px 10px;font-size:13px}}
+
+#app .pd-dim-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+#app .pd-dim-toggle{display:inline-flex;border:1px solid #ded7cf;border-radius:30px;padding:3px;background:#fff;gap:2px}
+#app .pd-dim-toggle button{border:0;border-radius:24px;background:transparent;color:#49271c;padding:8px 14px;font:600 11px Arial,sans-serif;min-height:36px;cursor:pointer}
+#app .pd-dim-toggle button[aria-pressed=true]{background:#49271c;color:white}
+#app .pd-dim-table{width:100%;border-collapse:collapse;background:white;font-size:13px;table-layout:auto}
+#app .pd-dim-table th,#app .pd-dim-table td{border:1px solid #e5ded6;padding:10px 8px;text-align:center;white-space:nowrap}
+#app .pd-dim-table th:first-child{text-align:left;white-space:normal}
+#app .pd-dim-table thead{background:#f4f0ea}
+#app #pd-fixed-size small{display:block;margin-top:6px;color:#756b61}
+@media(max-width:480px){#app .pd-dim-table th,#app .pd-dim-table td{padding:8px 4px;font-size:11px}}
