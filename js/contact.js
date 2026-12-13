@@ -75,7 +75,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ?.addEventListener("click", showQualification);
 
     document.querySelectorAll('[data-back-to="home"]').forEach(button => {
-        button.addEventListener("click", home);
+        button.addEventListener("click", showQualification);
     });
 
     document.querySelectorAll("[data-intent]").forEach(button => {
