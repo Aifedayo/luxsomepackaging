@@ -130,3 +130,51 @@ body.crm-orders-page .app > main {
         height: auto;
     }
 }
+
+/* Prevent sidebar navigation and footer overlap */
+
+.crm-sidebar {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    height: 100vh;
+    height: 100dvh;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
+.crm-sidebar__inner {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.crm-sidebar__inner > :not(.crm-nav) {
+    flex-shrink: 0;
+}
+
+.crm-sidebar__inner > .crm-nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    align-content: start;
+    padding-bottom: 16px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+.crm-sidebar__footer {
+    position: relative;
+    flex: 0 0 auto;
+    margin-top: auto;
+    padding-top: 16px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.crm-sidebar__logout {
+    width: 100%;
+    margin: 0;
+}
