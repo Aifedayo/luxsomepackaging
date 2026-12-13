@@ -585,6 +585,16 @@ function validateCheckout(data) {
     const areaId = deliveryMethod === 'delivery' ? integer(data.shipping_area_id, 'delivery area', 1) : null;
     const expectedFee = deliveryMethod === 'delivery' ? integer(data.shipping_fee_subunit, 'shipping fee', 0) : 0;
 
+    // Transfer remains unavailable until the verification lifecycle is installed.
+    if (data.payment_method && data.payment_method !== 'paystack') throw new StoreError('Payment method unavailable.', 409);
+    const billing = data.billing_address;
+    let billingJson = null;
+    if (billing != null) {
+        if (typeof billing !== 'object' || Array.isArray(billing)) throw new StoreError('Invalid billing address.');
+        const fields = Object.fromEntries(['name','address','city','state'].map(k => [k, clean(billing[k])]));
+        if (Object.values(fields).some(v => !v || v.length > 250)) throw new StoreError('Complete your billing address.');
+        billingJson = JSON.stringify({...fields, country:'Nigeria'});
+    }
     const checkoutKey = clean(data.checkout_key);
 
     if (!/^[a-zA-Z0-9_-]{20,100}$/.test(checkoutKey)) {
@@ -626,6 +636,7 @@ function validateCheckout(data) {
     }
 
     return {
+        billing_address_json: billingJson,
         checkout_key: checkoutKey,
         customer_name: name,
         customer_email: email,
@@ -817,6 +828,7 @@ async function createStoreOrder(db, data) {
             delivery_city,
             delivery_state,
             customer_note,
+            billing_address_json,
             currency,
             subtotal_subunit,
             delivery_fee_subunit,
@@ -829,7 +841,7 @@ async function createStoreOrder(db, data) {
             updated_at
         )
         VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             'NGN', ?, ?, ?,
             'unpaid', 'pending', ?, ?, ?, ?
         )
@@ -845,6 +857,7 @@ async function createStoreOrder(db, data) {
         checkout.delivery_city,
         checkout.delivery_state,
         checkout.customer_note,
+        checkout.billing_address_json,
         cart.subtotal_subunit,
         cart.delivery_fee_subunit,
         cart.total_subunit,
@@ -996,7 +1009,7 @@ async function startStoreCheckout(env, data, paystackRequest) {
         .bind(order.id).all();
     const canonical = rows => JSON.stringify(rows.map(x => [x.variant_id, x.quantity]).sort((a,b) => a[0]-b[0]));
     if (order.delivery_fee_subunit !== input.shipping_fee_subunit || canonical(items.results || []) !== canonical(input.items) ||
-        ['customer_name','customer_email','customer_phone','delivery_method','delivery_address','delivery_city','delivery_state','customer_note']
+        ['customer_name','customer_email','customer_phone','delivery_method','delivery_address','delivery_city','delivery_state','customer_note','billing_address_json']
             .some(key => (order[key] ?? '') !== (input[key] ?? ''))) {
         throw new StoreError('Checkout details changed. Start a new checkout.', 409);
     }
