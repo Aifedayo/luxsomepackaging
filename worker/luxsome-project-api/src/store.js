@@ -271,7 +271,10 @@ function validateProduct(data) {
             throw new StoreError("Invalid fulfilment type.");
         }
 
+        const pack = integer(variant.pack_quantity ?? 1, "pack quantity", 1);
+        if (![1,3,6,12].includes(pack) || (category === "samples" && pack !== 1)) throw new StoreError("Invalid pack quantity.");
         return {
+            pack_quantity: pack,
             internal_dimensions: variant.internal_dimensions == null ? null : clean(variant.internal_dimensions).slice(0, 100),
             sku,
             size_label: size,
@@ -458,6 +461,7 @@ async function saveProduct(db, data) {
                 depth_cm,
                 weight_grams,
                 price_subunit,
+                pack_quantity,
                 stock_quantity,
                 fulfilment_type,
                 lead_time_days,
@@ -467,7 +471,7 @@ async function saveProduct(db, data) {
             )
             VALUES (
                 (SELECT id FROM store_products WHERE slug = ?),
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
             ON CONFLICT(product_id, size_label)
             DO UPDATE SET
@@ -477,6 +481,7 @@ async function saveProduct(db, data) {
                 depth_cm = excluded.depth_cm,
                 weight_grams = excluded.weight_grams,
                 price_subunit = excluded.price_subunit,
+                pack_quantity = excluded.pack_quantity,
                 stock_quantity = CASE WHEN store_product_variants.stock_quantity = ? THEN excluded.stock_quantity ELSE NULL END,
                 fulfilment_type = excluded.fulfilment_type,
                 lead_time_days = excluded.lead_time_days,
@@ -491,6 +496,7 @@ async function saveProduct(db, data) {
             variant.depth_cm,
             variant.weight_grams,
             variant.price_subunit,
+            variant.pack_quantity,
             variant.stock_quantity,
             variant.fulfilment_type,
             variant.lead_time_days,
@@ -507,6 +513,7 @@ async function saveProduct(db, data) {
     } catch (error) {
         const message = String(error.message || "");
 
+        if (message.includes("Cannot change pack quantity")) throw new StoreError("Cannot change pack quantity with outstanding orders or reservations.", 409);
         if (message.includes("UNIQUE constraint failed")) {
             throw new StoreError(
                 "The product slug or SKU already exists.",
@@ -684,6 +691,7 @@ async function priceStoreCart(db, items) {
             v.sku,
             v.size_label,
             v.price_subunit,
+            v.pack_quantity,
             v.stock_quantity,
             v.reserved_quantity,
             v.fulfilment_type,
@@ -860,6 +868,7 @@ async function createStoreOrder(db, data) {
                 fulfilment_type,
                 lead_time_days,
                 quantity,
+                pack_quantity,
                 unit_price_subunit,
                 line_total_subunit,
                 created_at
@@ -879,16 +888,18 @@ async function createStoreOrder(db, data) {
                       AND v.active = 1
                       AND p.status = 'active'
                       AND v.price_subunit = ?
+                      AND v.pack_quantity = ?
                       AND v.fulfilment_type = ?
                       AND v.sku = ?
                       AND v.lead_time_days = ?
                 ),
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
         `).bind(
             reference,
             item.variant_id,
             item.price_subunit,
+            item.pack_quantity,
             item.fulfilment_type,
             item.sku,
             item.lead_time_days,
@@ -900,6 +911,7 @@ async function createStoreOrder(db, data) {
             item.fulfilment_type,
             item.lead_time_days,
             item.quantity,
+            item.pack_quantity,
             item.price_subunit,
             item.line_total_subunit,
             now
@@ -960,7 +972,7 @@ async function storeOrderDetail(db, token) {
         FROM store_orders WHERE public_token = ?`).bind(token).first();
     if (!order) throw new StoreError('Order not found.', 404);
     const items = await db.prepare(`SELECT product_name, sku, size_label, image_url,
-        quantity, unit_price_subunit, line_total_subunit, lead_time_days
+        quantity, pack_quantity, unit_price_subunit, line_total_subunit, lead_time_days
         FROM store_order_items WHERE order_id = ?`).bind(order.id).all();
     return {...order, items: items.results || []};
 }
