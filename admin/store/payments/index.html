@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><meta content="noindex,nofollow" name="robots"/><title>Payment settings | Luxsome CRM</title><link href="/css/base.css" rel="stylesheet"/><link href="/css/admin-store.css" rel="stylesheet"/><link href="/css/admin-v2.css" rel="stylesheet"/><link href="/css/crm-sidebar.css" rel="stylesheet"/><link href="/css/crm-responsive.css" rel="stylesheet"/></head><body class="crm-app-page store-admin"><div class="crm-app"><aside class="crm-sidebar" id="crmSidebar">
+<div class="crm-sidebar__inner">
+<a href="/admin/"><img alt="Luxsome Packaging" src="/assets/images/luxsome-logo-white.png" style="width:160px"/></a>
+<nav aria-label="CRM navigation" class="crm-nav">
+<section aria-labelledby="navOverviewLabel" class="crm-nav__group">
+<p class="crm-nav__label" id="navOverviewLabel">Overview</p>
+<a class="crm-nav__item" href="/admin/">
+<span>Dashboard</span>
+<small id="navAllCount">0</small>
+</a>
+</section>
+<section aria-labelledby="navSalesLabel" class="crm-nav__group">
+<p class="crm-nav__label" id="navSalesLabel">Sales</p>
+<a class="crm-nav__item" href="/admin/">
+<span>Project briefs</span>
+<small id="navProjectCount">0</small>
+</a>
+<a class="crm-nav__item" href="/admin/">
+<span>Quotation requests</span>
+<small id="navQuotationRequestCount">0</small>
+</a>
+<a class="crm-nav__item" href="/admin/">
+<span>Sample requests</span>
+<small id="navSampleCount">0</small>
+</a>
+<a class="crm-nav__item" href="/admin/">
+<span>Contact messages</span>
+<small id="navContactCount">0</small>
+</a>
+<a class="crm-nav__item" href="/admin/">
+<span>Quotations</span>
+<small id="navQuotationCount">0</small>
+</a>
+<a class="crm-nav__item" href="/admin/invoices/">
+<span>Invoices</span>
+<small aria-hidden="true">→</small>
+</a>
+</section>
+<section aria-labelledby="navOperationsLabel" class="crm-nav__group">
+<p class="crm-nav__label" id="navOperationsLabel">Operations</p>
+<a class="crm-nav__item" href="/admin/orders/">
+<span>Orders</span>
+<small aria-hidden="true">→</small>
+</a>
+<a class="crm-nav__item" href="/admin/production/">
+<span>Production</span>
+<small aria-hidden="true">→</small>
+</a>
+<a class="crm-nav__item" href="/admin/inventory/">
+<span>Inventory</span>
+<small aria-hidden="true">→</small>
+</a>
+</section>
+<section aria-labelledby="navStoreLabel" class="crm-nav__group">
+<p class="crm-nav__label" id="navStoreLabel">
+                            Gift Shop
+                        </p>
+<a class="crm-nav__item" href="/admin/store/?tab=products">
+<span>Products</span>
+<small aria-hidden="true">→</small>
+</a>
+<a class="crm-nav__item" href="/admin/store/?tab=orders">
+<span>Store Orders</span>
+<small aria-hidden="true">→</small>
+</a>
+</section>
+</nav>
+</div>
+</aside><div class="crm-main"><main class="sa-shell"><header class="sa-header"><div><a href="/admin/store/">← Store management</a><h1>Payment settings</h1></div></header><section class="sa-card"><h2>Bank transfer</h2><p>Customer payments remain disabled until the transfer verification workflow is deployed. Paystack is unaffected.</p><p id="notice" role="status" aria-live="polite"></p><form id="bankForm"><div class="sa-fields"><label>Bank name<input name="bank_name" maxlength="120" required/></label><label>Account name<input name="account_name" maxlength="160" required/></label><label>Account number<input name="account_number" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required/></label></div><button type="submit" disabled>Save bank details</button></form></section></main></div></div><script src="/js/environment.js"></script><script src="/js/admin-store-payments.js"></script></body></html>

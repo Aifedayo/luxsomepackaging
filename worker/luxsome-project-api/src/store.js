@@ -1178,6 +1178,18 @@ export async function handleStoreRequest(
     }
 
     try {
+        if (path === '/admin/store/bank-settings' && method === 'GET') {
+            const settings = await env.DB.prepare('SELECT bank_name, account_name, account_number FROM store_bank_settings WHERE id=1').first();
+            return respond({success:true,settings:settings || null,transfer_available:false});
+        }
+        if (path === '/admin/store/bank-settings' && method === 'POST') {
+            const d = await request.json().catch(()=>null);
+            if (!d || typeof d.bank_name !== 'string' || typeof d.account_name !== 'string' || typeof d.account_number !== 'string') throw new StoreError('Invalid bank details.');
+            const bank=clean(d.bank_name), name=clean(d.account_name), number=clean(d.account_number);
+            if (!bank || bank.length>120 || !name || name.length>160 || !/^\d{10}$/.test(number)) throw new StoreError('Enter a bank name, account name and 10-digit account number.');
+            await env.DB.prepare(`INSERT INTO store_bank_settings(id,bank_name,account_name,account_number,updated_at) VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET bank_name=excluded.bank_name,account_name=excluded.account_name,account_number=excluded.account_number,updated_at=excluded.updated_at`).bind(bank,name,number,new Date().toISOString()).run();
+            return respond({success:true,transfer_available:false});
+        }
         if (method === 'GET' && [ '/admin/store/shipping', '/public/store/shipping' ].includes(path)) {
             const states = (await env.DB.prepare('SELECT * FROM store_shipping_states ORDER BY name').all()).results;
             const areas = (await env.DB.prepare('SELECT * FROM store_shipping_areas '+(admin?'':'WHERE active=1 ')+'ORDER BY name').all()).results;
