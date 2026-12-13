@@ -1540,3 +1540,11 @@ function initTagTierCarousel() {
 }
 
 document.documentElement.classList.add("js-reveal-ready");
+/* Shared public search: store pages already load the search module directly. */
+document.addEventListener('DOMContentLoaded', function () {
+    if (/^\/admin(?:\/|$)/.test(location.pathname) || !document.querySelector('.site-header .header-inner')) return;
+    if (document.querySelector('.ls-search')) return;
+    const script = document.createElement('script');
+    script.src = '/js/store-search.js?v=global3';
+    document.head.appendChild(script);
+});
