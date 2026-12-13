@@ -62,3 +62,62 @@ body[data-page="catalogue"] #app{padding-top:18px}
 .pd-colour-choice:focus-visible { outline: 2px solid #80654e; outline-offset: 2px; }
 
 .pd-option-group{margin:16px 0}.pd-option-group p{font-size:13px;font-weight:500;margin:0 0 8px}.pd-option-row{display:flex;flex-wrap:wrap;gap:8px}.pd-option-choice{border:1px solid #ded7cf;padding:9px 12px;font-size:12px;color:inherit;text-decoration:none}.pd-option-choice.is-current{border-color:#80654e;background:#f8f4ef}.pd-option-choice:hover{border-color:#80654e}
+
+/* Compact retail catalogue cards. Keep product detail and checkout untouched. */
+body[data-page="catalogue"] #app .rc-layout .grid {
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 24px 22px;
+  align-items: stretch;
+}
+body[data-page="catalogue"] #app .rc-layout .product {
+  background: #fff;
+  border: 1px solid #eeeae5;
+  border-radius: 10px;
+  box-shadow: 0 5px 18px rgba(55,39,27,.09);
+  padding: 0;
+  overflow: hidden;
+  transition: box-shadow .18s ease, transform .18s ease;
+}
+body[data-page="catalogue"] #app .rc-layout .product > a {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  color: #211e1b;
+  text-decoration: none;
+}
+body[data-page="catalogue"] #app .rc-layout .product img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4/3;
+  object-fit: contain;
+  background: #f8f7f4;
+  margin: 0;
+}
+body[data-page="catalogue"] #app .rc-layout .product h2 {
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: -.2px;
+  margin: 16px 12px 5px;
+  color: #211e1b;
+}
+body[data-page="catalogue"] #app .rc-layout .product .muted {
+  font: 400 12px/1.4 Arial, Helvetica, sans-serif;
+  color: #746b64;
+  margin: 0 10px 5px;
+}
+body[data-page="catalogue"] #app .rc-layout .product p {
+  font: 600 15px/1.4 Arial, Helvetica, sans-serif;
+  color: #653827;
+  margin: auto 10px 0;
+  padding: 3px 0 19px;
+}
+body[data-page="catalogue"] #app .rc-layout .product:focus-within {outline: 2px solid #79513e;outline-offset: 3px;}
+@media (hover:hover) {body[data-page="catalogue"] #app .rc-layout .product:hover {transform: translateY(-2px);box-shadow: 0 9px 24px rgba(55,39,27,.14);}}
+@media (max-width: 760px) {
+  body[data-page="catalogue"] #app .rc-layout .grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 12px;}
+  body[data-page="catalogue"] #app .rc-layout .product h2 {font-size:14px;margin:12px 8px 5px;}
+  body[data-page="catalogue"] #app .rc-layout .product p {font-size:13px;margin-left:7px;margin-right:7px;padding-bottom:14px;}
+}
+@media (prefers-reduced-motion:reduce) {body[data-page="catalogue"] #app .rc-layout .product {transition:none;}body[data-page="catalogue"] #app .rc-layout .product:hover {transform:none;}}
