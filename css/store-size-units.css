@@ -1,0 +1,8 @@
+#app .size-unit-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:14px;margin:0 0 24px;padding:8px 0;color:#74665b;font-size:13px}
+#app .size-unit-switch{position:relative;isolation:isolate;display:grid;grid-template-columns:1fr 1fr;width:174px;padding:4px;border:1px solid #ded7ce;border-radius:999px;background:linear-gradient(135deg,#ffffffd9,#eee8df80);backdrop-filter:blur(12px);box-shadow:inset 0 1px 2px #fff,0 4px 12px #49271c12}
+#app .size-unit-switch::before{content:'';position:absolute;z-index:-1;top:4px;bottom:4px;left:4px;width:calc(50% - 4px);border-radius:999px;background:linear-gradient(145deg,#886858,#49271c 75%);box-shadow:inset 0 1px 1px #ffffff66,0 2px 5px #49271c44;transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+#app .size-unit-toolbar[data-unit=in] .size-unit-switch::before{transform:translateX(100%)}
+#app .size-unit-switch button{appearance:none;border:0;background:transparent;box-shadow:none;border-radius:999px;padding:10px 4px;min-height:40px;color:#65564b;font:600 10px/1.2 Montserrat,Arial,sans-serif;letter-spacing:.07em;cursor:pointer;transition:color .2s}
+#app .size-unit-switch button[aria-pressed=true]{color:white}#app .size-unit-switch button:focus-visible{outline:2px solid #79513e;outline-offset:3px}
+@media(max-width:480px){#app .size-unit-toolbar{justify-content:space-between;margin-bottom:16px}}
+@media(prefers-reduced-motion:reduce){#app .size-unit-switch::before,#app .size-unit-switch button{transition:none}}
