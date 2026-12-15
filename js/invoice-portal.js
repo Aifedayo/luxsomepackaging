@@ -275,9 +275,15 @@ document.addEventListener("DOMContentLoaded", () => {
             "Payment is due according to the agreed project terms.";
 
         renderPaymentCard();
+        const quickPay = $("quickPay");
+        const payable = !["draft","paid","cancelled","void"].includes(current.status) && Number(current.balance_due) > 0;
+        quickPay.hidden = !payable;
+        quickPay.style.display = payable ? "block" : "none";
+        if (payable) quickPay.textContent = `Pay now · ${money(current.balance_due,currency)}`;
 
         $("loading").hidden = true;
         $("invoice").hidden = false;
+        if (location.hash === "#paymentCard" && params.get("payment") !== "return") requestAnimationFrame(() => $("paymentCard").scrollIntoView({block:"start"}));
     }
 
     async function beginPaystackCheckout(

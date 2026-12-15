@@ -912,6 +912,24 @@
         }
     }
 
+    for (const action of ["send", "copy"]) {
+        const button = document.getElementById("paymentLink-" + action);
+        button.addEventListener("click", async () => {
+            const reference = state.selected?.invoice_reference;
+            if (!reference) return;
+            if (action === "send" && !window.confirm("Send the payment link to the invoice customer email?")) return;
+            button.disabled = true;
+            try {
+                const result = await api(`/admin/invoices/${encodeURIComponent(reference)}/payment-link`, {method:"POST",body:JSON.stringify({action})});
+                if (action === "copy") {
+                    try { await navigator.clipboard.writeText(result.url); window.alert("Payment link copied."); }
+                    catch { window.prompt("Copy payment link:",result.url); }
+                } else window.alert(result.message);
+            } catch (error) { window.alert(error.message); }
+            finally { button.disabled = false; }
+        });
+    }
+
     async function sendInvoice() {
         const invoice = state.selected;
 

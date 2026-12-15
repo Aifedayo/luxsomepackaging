@@ -799,6 +799,11 @@ async function handleAdminRequest(request, env, url) {
             );
         }
 
+        const paymentLinkMatch = url.pathname.match(/^\/admin\/(invoices|quotations)\/([A-Z0-9-]+)\/payment-link$/);
+        if (paymentLinkMatch && request.method === "POST") {
+            return await handleAdminPaymentLink(request, env, paymentLinkMatch[1], paymentLinkMatch[2]);
+        }
+
         const invoiceSendMatch = url.pathname.match(
             /^\/admin\/invoices\/([A-Z0-9-]+)\/send$/
         );
@@ -9989,6 +9994,45 @@ hello@luxsomepackaging.com
 </table>
 </body>
 </html>`;
+}
+
+async function handleAdminPaymentLink(request, env, kind, reference) {
+    const fail = (message, status = 409) => jsonResponse({success:false,message},status,request,env);
+    const body = await request.json().catch(() => null);
+    if (!body || !["copy", "send"].includes(body.action)) return fail("Invalid payment link action.",400);
+    if (kind === "quotations") {
+        const quote = await env.DB.prepare("SELECT id,status FROM quotations WHERE quote_reference=?").bind(reference).first();
+        if (!quote) return fail("Quotation not found.",404);
+        if (quote.status !== "accepted") return fail("The customer must accept the quotation before payment.");
+        const linked = await env.DB.prepare("SELECT invoice_reference FROM invoices WHERE quotation_id=? AND status NOT IN ('cancelled','void') ORDER BY id DESC LIMIT 2").bind(quote.id).all();
+        if (linked.results?.length !== 1) return fail("Exactly one active linked invoice is required. Check the quotation first.");
+        reference = linked.results[0].invoice_reference;
+    }
+    let invoice = await getInvoiceByReference(env.DB, reference);
+    if (!invoice) return fail("Invoice not found.",404);
+    if (!["sent","overdue","partially_paid"].includes(invoice.status)) return fail("Only issued, unpaid invoices can receive payment links.");
+    if (text(invoice.currency || "NGN").toUpperCase() !== "NGN") return fail("Online payment is available for NGN invoices only.");
+    const email = text(invoice.customer_email).toLowerCase();
+    if (!isValidEmail(email)) return fail("Add a valid customer email first.",422);
+    const paid = await env.DB.prepare("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)),0) AS paid FROM invoice_payments WHERE invoice_id=?").bind(invoice.id).first();
+    const balance = Math.round(Number(invoice.grand_total)*100) - Number(paid.paid);
+    if (!Number.isSafeInteger(balance) || balance <= 0) return fail("No outstanding balance remains.");
+    if (!invoice.public_token) {
+        await env.DB.prepare("UPDATE invoices SET public_token=? WHERE id=? AND (public_token IS NULL OR public_token='')").bind(generatePublicToken(),invoice.id).run();
+        invoice = await getInvoiceByReference(env.DB,reference);
+    }
+    if (!/^[a-f0-9]{64}$/.test(invoice.public_token || "")) return fail("Invalid invoice portal token.");
+    const url = `${(text(env.PUBLIC_SITE_URL)||"https://www.luxsomepackaging.com").replace(/\/$/, "")}/invoice/?token=${encodeURIComponent(invoice.public_token)}#paymentCard`;
+    if (body.action === "send") {
+        if (!env.RESEND_API_KEY || !env.FROM_EMAIL) return fail("Email delivery is not configured.",503);
+        const amount = new Intl.NumberFormat("en-NG",{style:"currency",currency:"NGN",minimumFractionDigits:2,maximumFractionDigits:2}).format(balance/100);
+        const payload = {from:env.FROM_EMAIL,to:[email],subject:`Payment link — ${reference}`,html:`<div style="font-family:Arial;color:#49271c;max-width:560px;margin:auto"><h2>LUXSOME PACKAGING</h2><p>Dear ${escapeHtml(invoice.customer_name || "Customer")},</p><p>Your secure payment link for invoice ${escapeHtml(reference)} is ready.</p><p>Outstanding balance at time of sending: <strong>${escapeHtml(amount)}</strong></p><p><a style="display:inline-block;background:#653827;color:white;padding:16px 24px;border-radius:8px;text-decoration:none" href="${escapeHtml(url)}">Pay invoice securely</a></p><p>Your current balance and available payment options will be confirmed on the invoice page before checkout. Payments are powered by Paystack.</p><p>Thank you for choosing Luxsome Packaging.</p></div>`};
+        if (env.REPLY_TO_EMAIL) payload.reply_to=env.REPLY_TO_EMAIL;
+        const response=await fetch(RESEND_EMAIL_ENDPOINT,{method:"POST",headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,"Content-Type":"application/json"},body:JSON.stringify(payload)});
+        if (!response.ok) return fail("Payment email could not be sent.",502);
+    }
+    await recordInvoiceActivity(env.DB,{invoiceId:invoice.id,activityType:body.action === "send" ? "payment_link_sent" : "payment_link_generated",title:body.action === "send" ? "Payment link email accepted" : "Payment link generated",details:body.action === "send" ? `Sent to ${email}.` : null,actor:"admin",createdAt:new Date().toISOString()});
+    return jsonResponse({success:true,url,balance:balance/100,message:body.action === "send" ? "Payment email accepted for delivery." : "Payment link ready."},200,request,env);
 }
 
 async function handleAdminInvoiceSend(request, env, invoiceReference) {
