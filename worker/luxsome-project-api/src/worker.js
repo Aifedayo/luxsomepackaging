@@ -799,6 +799,11 @@ async function handleAdminRequest(request, env, url) {
             );
         }
 
+        const paymentLinkMatch = url.pathname.match(/^\/admin\/(invoices|quotations)\/([A-Z0-9-]+)\/payment-link$/);
+        if (paymentLinkMatch && request.method === "POST") {
+            return await handleAdminPaymentLink(request, env, paymentLinkMatch[1], paymentLinkMatch[2]);
+        }
+
         const invoiceSendMatch = url.pathname.match(
             /^\/admin\/invoices\/([A-Z0-9-]+)\/send$/
         );
@@ -9991,6 +9996,63 @@ hello@luxsomepackaging.com
 </html>`;
 }
 
+async function handleAdminPaymentLink(request, env, kind, reference) {
+    const fail = (message, status = 409) => jsonResponse({success:false,message},status,request,env);
+    const body = await request.json().catch(() => null);
+    if (!body || !["copy", "send"].includes(body.action)) return fail("Invalid payment link action.",400);
+    if (kind === "quotations") {
+        const quote = await env.DB.prepare("SELECT * FROM quotations WHERE quote_reference=?").bind(reference).first();
+        if (!quote) return fail("Quotation not found.",404);
+        if (!["draft","sent","accepted"].includes(quote.status) || (quote.status !== "accepted" && quote.expiry_date && quote.expiry_date < new Date().toISOString().slice(0,10))) return fail("Quotation is no longer payable.");
+        if (text(quote.currency || "NGN").toUpperCase() !== "NGN" || !isValidEmail(text(quote.customer_email)) || !(Number(quote.grand_total)>0)) return fail("Quotation requires a valid email, NGN currency and positive total.");
+        const now = new Date().toISOString();
+        const candidate = await generateInvoiceReference(env.DB);
+        const token = generatePublicToken();
+        // Atomic conditional creation: concurrent requests reuse the active invoice.
+        await env.DB.batch([
+            env.DB.prepare(`INSERT INTO invoices (invoice_reference,quotation_id,customer_id,status,customer_name,brand_name,customer_email,customer_phone,currency,issue_date,due_date,subtotal,discount,delivery_fee,tax,grand_total,amount_paid,balance_due,payment_terms,payment_instructions,customer_note,internal_note,created_at,updated_at,public_token)
+                SELECT ?,id,customer_id,'sent',customer_name,brand_name,customer_email,customer_phone,currency,?,?,subtotal,discount,delivery_fee,tax,grand_total,0,grand_total,payment_terms,?,notes,?,?,?,? FROM quotations q WHERE id=? AND updated_at=? AND status IN ('draft','sent','accepted') AND NOT EXISTS (SELECT 1 FROM invoices WHERE quotation_id=q.id AND status NOT IN ('cancelled','void'))`).bind(candidate,now.slice(0,10),quote.expiry_date || new Date(Date.now()+7*86400000).toISOString().slice(0,10),text(env.INVOICE_PAYMENT_INSTRUCTIONS),`Payment link for ${reference}`,now,now,token,quote.id,quote.updated_at),
+            env.DB.prepare(`INSERT INTO invoice_items (invoice_id,item_order,description,details,quantity,unit_price,line_total,created_at,updated_at) SELECT i.id,qi.item_order,qi.description,qi.details,qi.quantity,qi.unit_price,qi.line_total,?,? FROM quotation_items qi JOIN invoices i ON i.quotation_id=qi.quotation_id WHERE i.public_token=?`).bind(now,now,token),
+            env.DB.prepare(`UPDATE quotations SET status='sent',updated_at=? WHERE id=? AND status='draft' AND EXISTS (SELECT 1 FROM invoices WHERE quotation_id=quotations.id AND status NOT IN ('cancelled','void'))`).bind(now,quote.id)
+        ]);
+        const linked = await env.DB.prepare("SELECT invoice_reference,grand_total,currency,customer_email FROM invoices WHERE quotation_id=? AND status NOT IN ('cancelled','void') ORDER BY id DESC LIMIT 2").bind(quote.id).all();
+        if (linked.results?.length !== 1) return fail("Exactly one active linked invoice is required. Retry or check the quotation.");
+        const item = linked.results[0];
+        if (Math.round(Number(item.grand_total)*100)!==Math.round(Number(quote.grand_total)*100) || item.currency!==quote.currency || text(item.customer_email).toLowerCase()!==text(quote.customer_email).toLowerCase()) return fail("Linked invoice differs from quotation. Review it before sending.");
+        reference = item.invoice_reference;
+    }
+    let invoice = await getInvoiceByReference(env.DB, reference);
+    if (!invoice) return fail("Invoice not found.",404);
+    if (!["draft","sent","overdue","partially_paid"].includes(invoice.status)) return fail("Only issued, unpaid invoices can receive payment links.");
+    if (text(invoice.currency || "NGN").toUpperCase() !== "NGN") return fail("Online payment is available for NGN invoices only.");
+    const email = text(invoice.customer_email).toLowerCase();
+    if (!isValidEmail(email)) return fail("Add a valid customer email first.",422);
+    const paid = await env.DB.prepare("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)),0) AS paid FROM invoice_payments WHERE invoice_id=?").bind(invoice.id).first();
+    const balance = Math.round(Number(invoice.grand_total)*100) - Number(paid.paid);
+    if (!Number.isSafeInteger(balance) || balance <= 0) return fail("No outstanding balance remains.");
+    if (invoice.status === "draft") {
+        await env.DB.prepare("UPDATE invoices SET status='sent',updated_at=? WHERE id=? AND status='draft'").bind(new Date().toISOString(),invoice.id).run();
+        invoice = await getInvoiceByReference(env.DB,reference);
+        if (!["sent","overdue","partially_paid"].includes(invoice.status)) return fail("Invoice status changed. Retry.");
+    }
+    if (!invoice.public_token) {
+        await env.DB.prepare("UPDATE invoices SET public_token=? WHERE id=? AND (public_token IS NULL OR public_token='')").bind(generatePublicToken(),invoice.id).run();
+        invoice = await getInvoiceByReference(env.DB,reference);
+    }
+    if (!/^[a-f0-9]{64}$/.test(invoice.public_token || "")) return fail("Invalid invoice portal token.");
+    const url = `${(text(env.PUBLIC_SITE_URL)||"https://www.luxsomepackaging.com").replace(/\/$/, "")}/invoice/?token=${encodeURIComponent(invoice.public_token)}#paymentCard`;
+    if (body.action === "send") {
+        if (!env.RESEND_API_KEY || !env.FROM_EMAIL) return fail("Email delivery is not configured.",503);
+        const amount = new Intl.NumberFormat("en-NG",{style:"currency",currency:"NGN",minimumFractionDigits:2,maximumFractionDigits:2}).format(balance/100);
+        const payload = {from:env.FROM_EMAIL,to:[email],subject:`Payment link — ${reference}`,html:`<div style="font-family:Arial;color:#49271c;max-width:560px;margin:auto"><h2>LUXSOME PACKAGING</h2><p>Dear ${escapeHtml(invoice.customer_name || "Customer")},</p><p>Your secure payment link for invoice ${escapeHtml(reference)} is ready.</p><p>Outstanding balance at time of sending: <strong>${escapeHtml(amount)}</strong></p><p><a style="display:inline-block;background:#653827;color:white;padding:16px 24px;border-radius:8px;text-decoration:none" href="${escapeHtml(url)}">Pay invoice securely</a></p><p>Your current balance and available payment options will be confirmed on the invoice page before checkout. Payments are powered by Paystack.</p><p>Thank you for choosing Luxsome Packaging.</p></div>`};
+        if (env.REPLY_TO_EMAIL) payload.reply_to=env.REPLY_TO_EMAIL;
+        const response=await fetch(RESEND_EMAIL_ENDPOINT,{method:"POST",headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,"Content-Type":"application/json"},body:JSON.stringify(payload)});
+        if (!response.ok) return fail("Payment email could not be sent.",502);
+    }
+    await recordInvoiceActivity(env.DB,{invoiceId:invoice.id,activityType:body.action === "send" ? "payment_link_sent" : "payment_link_generated",title:body.action === "send" ? "Payment link email accepted" : "Payment link generated",details:body.action === "send" ? `Sent to ${email}.` : null,actor:"admin",createdAt:new Date().toISOString()});
+    return jsonResponse({success:true,url,balance:balance/100,message:body.action === "send" ? "Payment email accepted for delivery." : "Payment link ready."},200,request,env);
+}
+
 async function handleAdminInvoiceSend(request, env, invoiceReference) {
     const invoice = await env.DB.prepare(`
         SELECT *
@@ -10694,6 +10756,11 @@ async function initializePaystackInvoicePayment(
         );
     }
 
+    if (invoice.quotation_id) {
+        const quote = await db.prepare("SELECT status,expiry_date,grand_total,currency,customer_email FROM quotations WHERE id=?").bind(invoice.quotation_id).first();
+        if (!quote || !["sent","accepted"].includes(quote.status) || (quote.status !== "accepted" && quote.expiry_date && quote.expiry_date < new Date().toISOString().slice(0,10))) throw new Error("This quotation is no longer payable. Contact Luxsome.");
+        if (quote.status !== "accepted" && (Math.round(Number(quote.grand_total)*100)!==Math.round(Number(invoice.grand_total)*100) || quote.currency!==invoice.currency || text(quote.customer_email).toLowerCase()!==text(invoice.customer_email).toLowerCase())) throw new Error("Quotation and invoice differ. Contact Luxsome.");
+    }
     if (!["deposit", "full"].includes(option)) {
         throw new Error("Invalid invoice payment option.");
     }
@@ -12553,7 +12620,8 @@ const markManualReview = db.prepare(`
         recalculateInvoice,
         updateGateway,
         markManualReview,
-        queueReceipt
+        queueReceipt,
+        db.prepare(`UPDATE quotations SET status='accepted',response_type='accepted',accepted_at=COALESCE(accepted_at,?),responded_at=?,updated_at=? WHERE status IN ('draft','sent','expired') AND id=(SELECT quotation_id FROM invoices WHERE id=?) AND EXISTS (SELECT 1 FROM payment_gateway_transactions WHERE id=? AND status='success' AND invoice_payment_id IS NOT NULL)`).bind(now,now,now,attempt.invoice_id,attempt.id)
     ]);
 
     const paymentInserted =
@@ -14343,6 +14411,7 @@ async function handleAdminQuotationUpdate(
         );
     }
 
+    if (await env.DB.prepare("SELECT id FROM invoices WHERE quotation_id=? AND status NOT IN ('cancelled','void') LIMIT 1").bind(existing.id).first()) return jsonResponse({success:false,message:"An active invoice exists. Review or cancel it before revising the quotation."},409,request,env);
     const lockedStatuses = new Set([
         "accepted",
         "declined",
@@ -14797,6 +14866,7 @@ async function handlePublicQuotationResponse(request, env, publicToken) {
         );
     }
 
+    if (action !== "accepted" && await env.DB.prepare("SELECT id FROM invoices WHERE quotation_id=? AND status NOT IN ('cancelled','void') LIMIT 1").bind(quotation.id).first()) return jsonResponse({success:false,message:"Please contact Luxsome to revise or decline this quotation while a payment invoice is active."},409,request,env);
     const now = new Date().toISOString();
     const databaseStatus =
         action === "needs_revision" ? "sent" : action;

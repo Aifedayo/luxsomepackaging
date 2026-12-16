@@ -3686,6 +3686,7 @@ window.addEventListener("load", function () {
     function updateQuotationActionState(quotation) {
         const status = quotation?.status || "";
         const isAccepted = status === "accepted";
+        for (const action of ["send", "copy"]) document.getElementById("paymentLink-"+action).disabled = !["draft","sent","accepted"].includes(status);
         const isFinal = [
             "accepted",
             "declined",
@@ -3955,6 +3956,24 @@ window.addEventListener("load", function () {
         elements.sendQuotationModal.classList.add("is-open");
         elements.sendQuotationModal.setAttribute("aria-hidden", "false");
         document.body.classList.add("crm-lock-scroll");
+    }
+
+    for (const action of ["send", "copy"]) {
+        const button = document.getElementById("paymentLink-" + action);
+        button.addEventListener("click", async () => {
+            const reference = state.selectedQuotation?.quote_reference;
+            if (!reference) return;
+            if (!window.confirm("Prepare a payable invoice from this quotation if needed, without accepting it?" + (action === "send" ? " Send the link to the customer email." : ""))) return;
+            button.disabled = true;
+            try {
+                const result = await apiRequest(`/admin/quotations/${encodeURIComponent(reference)}/payment-link`, {method:"POST",body:JSON.stringify({action})});
+                if (action === "copy") {
+                    try { await navigator.clipboard.writeText(result.url); window.alert("Payment link copied."); }
+                    catch { window.prompt("Copy payment link:",result.url); }
+                } else window.alert(result.message);
+            } catch (error) { window.alert(error.message); }
+            finally { button.disabled = false; }
+        });
     }
 
     async function sendQuotation() {

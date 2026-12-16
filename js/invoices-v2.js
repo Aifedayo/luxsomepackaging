@@ -239,6 +239,7 @@
     function renderInvoiceDetail() {
         const invoice = state.selected;
         const payments = invoice.payments || [];
+        for (const action of ["send", "copy"]) document.getElementById("paymentLink-"+action).disabled = !["draft","sent","overdue","partially_paid"].includes(invoice.status);
 
         element("detailRef").textContent =
             invoice.invoice_reference;
@@ -910,6 +911,24 @@
                 window.alert(error.message);
             }
         }
+    }
+
+    for (const action of ["send", "copy"]) {
+        const button = document.getElementById("paymentLink-" + action);
+        button.addEventListener("click", async () => {
+            const reference = state.selected?.invoice_reference;
+            if (!reference) return;
+            if (!window.confirm("Issue this invoice if it is a draft?" + (action === "send" ? " Send the payment link to the customer email." : " Copy the payment link."))) return;
+            button.disabled = true;
+            try {
+                const result = await api(`/admin/invoices/${encodeURIComponent(reference)}/payment-link`, {method:"POST",body:JSON.stringify({action})});
+                if (action === "copy") {
+                    try { await navigator.clipboard.writeText(result.url); window.alert("Payment link copied."); }
+                    catch { window.prompt("Copy payment link:",result.url); }
+                } else window.alert(result.message);
+            } catch (error) { window.alert(error.message); }
+            finally { button.disabled = false; }
+        });
     }
 
     async function sendInvoice() {
