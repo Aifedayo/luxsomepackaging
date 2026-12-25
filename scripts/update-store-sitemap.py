@@ -11,7 +11,7 @@ if not data.get('success') or not isinstance(data.get('products'),list):
 ns='http://www.sitemaps.org/schemas/sitemap/0.9'
 ET.register_namespace('',ns)
 tree=ET.Element('{'+ns+'}urlset')
-urls=[site+'/store/',site+'/store/delivery/',site+'/store/returns/']
+urls=[site+'/store/',site+'/store/delivery/',site+'/store/returns/',*[site+'/store/'+k+'/' for k in ('colour','size','style','branding','all')]]
 urls += [site+'/store/product/?slug='+urllib.parse.quote(p['slug'],safe='') for p in data['products'] if p.get('status')=='active' and p.get('variants')]
 for url in dict.fromkeys(urls):
     ET.SubElement(ET.SubElement(tree,'{'+ns+'}url'),'{'+ns+'}loc').text=url

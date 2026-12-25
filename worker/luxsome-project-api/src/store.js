@@ -1,7 +1,8 @@
+import { TAXONOMY, canonicalColour, canonicalStyles, standardDimensions } from './catalogue-taxonomy.js';
 import {ensureReceipt,receiptPdf} from './store-receipts.js';
 
-const COLOUR_GROUPS = ["essentials", "limited_special_paper", "linen", "natural", "faux_leather", "metal_elements"];
-const BOX_STYLES = ["decorative_sides", "changeable_ribbon", "faux_leather", "fixed_ribbon_lift_off", "luxury_linen", "magnetic_closure", "natural_kraft", "no_ribbon", "square_cube", "rimmed_lift_off", "book_style"];
+const COLOUR_GROUPS = TAXONOMY.families.map(r=>r[0]);
+const BOX_STYLES = TAXONOMY.styles.map(r=>r[0]);
 const COLLECTIONS = {
     gift_boxes: ["single_colour", "two_colour", "band", "center_sleeve"],
     gift_bags: ["blank", "brown_paper"],
@@ -10,24 +11,7 @@ const COLLECTIONS = {
 };
 
 const SIZES = {
-    gift_boxes: {
-        medium: [25, 8, 20],
-        large: [30, 9, 25],
-        small: [11, 5, 11.5],
-        a6_shallow: [18, 4, 13],
-        a5_shallow: [23.5, 4, 17],
-        a5_deep: [23.5, 10, 17],
-        medium_standard: [22, 6.5, 22.5],
-        medium_lift_off: [27, 12, 27],
-        single_bottle: [35, 10, 11],
-        a4_document: [35.5, 3, 23],
-        a4_shallow: [33, 7, 25],
-        a4_deep: [33, 11, 25],
-        large_standard: [30, 9, 30],
-        xl_deep: [35, 15, 35],
-        a3_deep: [45, 20, 33],
-        a3_shallow: [45, 10, 33]
-    },
+    gift_boxes: Object.fromEntries(TAXONOMY.sizes.map(r=>[r[0],standardDimensions(r[0])])),
     gift_bags: {
         landscape: [31, 25, 12],
         portrait: [26, 32, 10]
@@ -189,7 +173,7 @@ async function getProduct(db, slug, admin = false) {
 // PRODUCT VALIDATION
 // ==========================================
 
-function validateProduct(data) {
+function validateProduct(data, existing = null, existingVariants = []) {
     const name = clean(data.name);
     const slug = slugify(data.slug || name);
     const category = clean(data.category);
@@ -232,7 +216,7 @@ function validateProduct(data) {
 
     if (
         !Array.isArray(data.variants) ||
-        data.variants.length !== 1
+        (data.variants.length !== 1 && !(existing && ["gift_boxes","accessories"].includes(category) && existingVariants.length > 1 && data.variants.length === existingVariants.length && data.variants.every(v=>existingVariants.some(old=>old.size_label===clean(v.size_label).toLowerCase()))))
     ) {
         throw new StoreError("Provide exactly one size per product. Create separate products for other sizes.");
     }
@@ -242,11 +226,12 @@ function validateProduct(data) {
 
     const variants = data.variants.map(variant => {
         const size = clean(variant.size_label).toLowerCase();
-        const dimensions = category === "accessories"
+        const saved=existingVariants.find(v=>v.size_label===size);
+        const dimensions = saved ? [saved.width_cm,saved.height_cm,saved.depth_cm] : category === "accessories"
             ? (collection === "tassel" ? (size === "standard" ? [1, 1, 1] : null) : SIZES.gift_boxes[size])
             : category === "samples" ? (size === "standard" ? [1, 1, 1] : null) : SIZES[category]?.[size];
 
-        if (!dimensions || seenSizes.has(size)) {
+        if ((existing && ["gift_boxes","accessories"].includes(category) && !saved) || !dimensions || seenSizes.has(size)) {
             throw new StoreError("Invalid or duplicate product size.");
         }
 
@@ -318,8 +303,23 @@ function validateProduct(data) {
     }
 
     const colour_group = clean(data.colour_group);
-    const styles = Array.isArray(data.styles) ? [...new Set(data.styles.map(clean))] : [];
-    if ((colour_group && !COLOUR_GROUPS.includes(colour_group)) || styles.some(x => !BOX_STYLES.includes(x))) throw new StoreError("Invalid colour group or style.");
+    const inputColour=clean(data.color);
+    const normalizedColour=canonicalColour(colour_group,inputColour);
+    const styles = canonicalStyles(Array.isArray(data.styles) ? [...new Set(data.styles.map(clean))] : []);
+    const oldStyles=canonicalStyles(parseImages(existing?.styles_json));
+    if ((colour_group && !COLOUR_GROUPS.includes(colour_group) && colour_group!==existing?.colour_group) || styles.some(x=>!BOX_STYLES.includes(x)&&!oldStyles.includes(x))) throw new StoreError("Invalid colour group or style.");
+    if(category==="gift_boxes"){
+        const unchanged=existing && existing.colour_group===colour_group && existing.color===inputColour;
+        if(!normalizedColour&&!unchanged)throw new StoreError("Choose an approved colour in the selected collection.");
+        if(!styles.length&&!existing)throw new StoreError("Choose a box construction.");
+        if(styles.includes("magnetic_closure")&&styles.includes("no_magnet")||styles.includes("changeable_ribbon")&&styles.includes("fixed_ribbon"))throw new StoreError("Conflicting box constructions.");
+    }
+    let savedSpecifications={};
+    try { savedSpecifications=JSON.parse(existing?.specifications_json||"{}")||{}; } catch {}
+    const specs={...savedSpecifications,...(data.specifications||{})};
+    if(category==="gift_boxes"&&!Object.hasOwn(specs,"branding_style"))specs.branding_style=({band:"band",center_sleeve:"sleeve"})[collection]||"";
+    const brandingStyle=clean(specs.branding_style);
+    if(brandingStyle&&(category!=="gift_boxes"||!TAXONOMY.branding.some(r=>r[0]===brandingStyle)))throw new StoreError("Invalid packaging / branding style.");
     const sampleSku = clean(data.specifications?.sample_for_sku);
     if (category === "samples" && collection === "packaging_sample") {
         if (!/^[A-Z0-9_-]{1,80}$/i.test(sampleSku)) throw new StoreError("Enter the exact source packaging SKU.");
@@ -332,13 +332,13 @@ function validateProduct(data) {
     if (retailFinish && (!["gift_boxes", "gift_bags"].includes(category) || !["plain", "blind_embossed", "blind_debossed"].includes(retailFinish))) throw new StoreError("Invalid retail finish.");
     return {
         colour_group, styles,
-        specifications: Object.fromEntries(["board", "paper", "finish", "closure", "construction", "packing", "branding", "family", "handle", "retail_finish", "sample_for_sku"].map(k => [k, clean(data.specifications?.[k]).slice(0, 1000)])),
+        specifications: {...savedSpecifications,...Object.fromEntries(["board", "paper", "finish", "closure", "construction", "packing", "branding", "family", "handle", "retail_finish", "sample_for_sku", "branding_style", "catalogue_standard"].map(k => [k, clean(specs[k]).slice(0, 1000)]))},
         name,
         slug,
         category,
         collection,
         description: clean(data.description).slice(0, 5000),
-        color: clean(data.color).slice(0, 100),
+        color: (category==="gift_boxes"&&normalizedColour?normalizedColour:inputColour).slice(0,100),
         images,
         status,
         featured: data.featured === true || data.featured === 1
@@ -355,7 +355,13 @@ function validateProduct(data) {
 // ==========================================
 
 async function saveProduct(db, data) {
-    const product = validateProduct(data);
+    const existingId=data.id ? integer(data.id,"product ID",1) : null;
+    const savedProduct=existingId?await db.prepare("SELECT * FROM store_products WHERE id = ?").bind(existingId).first():null;
+    if(existingId&&!savedProduct)throw new StoreError("Product not found.",404);
+    const savedVariants=existingId?(await db.prepare("SELECT * FROM store_product_variants WHERE product_id = ?").bind(existingId).all()).results:[];
+    const product = validateProduct(data,savedProduct,savedVariants);
+    if(product.category==="accessories"&&!existingId)product.specifications.catalogue_standard="2027";
+    if(product.category==="accessories"&&savedProduct){try{product.specifications.catalogue_standard=JSON.parse(savedProduct.specifications_json||"{}").catalogue_standard||"";}catch{product.specifications.catalogue_standard="";}}
     const now = new Date().toISOString();
 
     const id = data.id

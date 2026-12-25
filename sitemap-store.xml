@@ -1,6 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://www.luxsomepackaging.com/store/</loc></url>
-  <url><loc>https://www.luxsomepackaging.com/store/delivery/</loc></url>
-  <url><loc>https://www.luxsomepackaging.com/store/returns/</loc></url>
+  <url>
+    <loc>https://www.luxsomepackaging.com/store/</loc>
+  </url>
+  <url>
+    <loc>https://www.luxsomepackaging.com/store/delivery/</loc>
+  </url>
+  <url>
+    <loc>https://www.luxsomepackaging.com/store/returns/</loc>
+  </url>
+  <url>
+    <loc>https://www.luxsomepackaging.com/store/colour/</loc>
+  </url>
+  <url>
+    <loc>https://www.luxsomepackaging.com/store/style/</loc>
+  </url>
+  <url>
+    <loc>https://www.luxsomepackaging.com/store/branding/</loc>
+  </url>
+  <url>
+    <loc>https://www.luxsomepackaging.com/store/size/</loc>
+  </url>
 </urlset>
